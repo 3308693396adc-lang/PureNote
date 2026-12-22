@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ai/deepseek_client.dart';
+import '../ai/local_llm/llm_model_registry.dart';
+import '../ai/local_llm/llm_provider_router.dart';
 import '../ai/translation_service.dart';
 import '../l10n/app_text.dart';
 import '../l10n/ui_text.dart';
@@ -25,6 +27,9 @@ Future<void> showSelectionTranslationDialog({
   required String baseUrl,
   required String apiKey,
   required String model,
+  String? providerModelId,
+  AiThinkingLevel? thinkingLevel,
+  LlmProviderRouter? llmRouter,
   TranslationService? service,
   Future<bool> Function(String translated)? onSaveAsAnnotation,
   Future<bool> Function(String translated)? onReplace,
@@ -37,6 +42,9 @@ Future<void> showSelectionTranslationDialog({
       baseUrl: baseUrl,
       apiKey: apiKey,
       model: model,
+      providerModelId: providerModelId,
+      thinkingLevel: thinkingLevel,
+      llmRouter: llmRouter,
       service: service ?? TranslationService.instance,
       onSaveAsAnnotation: onSaveAsAnnotation,
       onReplace: onReplace,
@@ -51,6 +59,9 @@ class _SelectionTranslationDialog extends StatefulWidget {
     required this.baseUrl,
     required this.apiKey,
     required this.model,
+    this.providerModelId,
+    this.thinkingLevel,
+    this.llmRouter,
     required this.service,
     this.onSaveAsAnnotation,
     this.onReplace,
@@ -61,6 +72,9 @@ class _SelectionTranslationDialog extends StatefulWidget {
   final String baseUrl;
   final String apiKey;
   final String model;
+  final String? providerModelId;
+  final AiThinkingLevel? thinkingLevel;
+  final LlmProviderRouter? llmRouter;
   final TranslationService service;
   final Future<bool> Function(String translated)? onSaveAsAnnotation;
   final Future<bool> Function(String translated)? onReplace;
@@ -124,6 +138,9 @@ class _SelectionTranslationDialogState
         baseUrl: widget.baseUrl,
         apiKey: widget.apiKey,
         model: widget.model,
+        providerModelId: widget.providerModelId,
+        thinkingLevel: widget.thinkingLevel,
+        llmRouter: widget.llmRouter,
         cancelToken: token,
         bypassCache: bypassCache,
         onProgress: (partial) {
@@ -142,11 +159,17 @@ class _SelectionTranslationDialogState
     } catch (error) {
       if (!mounted || reqId != _requestId || token.isCancelled) return;
       final chinese = Localizations.localeOf(context).languageCode == 'zh';
-      final isMissingKey = '$error'.contains('MISSING_DEEPSEEK_API_KEY');
-      final msg = isMissingKey
+      final errText = '$error';
+      final isMissingGeminiKey = errText.contains('MISSING_GEMINI_API_KEY');
+      final isMissingDeepSeekKey = errText.contains('MISSING_DEEPSEEK_API_KEY');
+      final msg = isMissingGeminiKey
           ? (chinese
-                ? '尚未配置 DeepSeek API Key，请先在「设置 → AI 助手」中填写后再使用翻译。'
-                : 'DeepSeek API Key is not configured. Please add it in Settings → AI Assistant.')
+                ? '尚未配置 Gemini API Key，请先在「设置 → AI」中填写后再使用翻译。'
+                : 'Gemini API Key is not configured. Please add it in Settings → AI.')
+          : isMissingDeepSeekKey
+          ? (chinese
+                ? '尚未配置 DeepSeek API Key，请先在「设置 → AI」中填写后再使用翻译。'
+                : 'DeepSeek API Key is not configured. Please add it in Settings → AI.')
           : publicAiFailure(error, apiKey: widget.apiKey)
                 .replaceFirst('Bad state: ', '')
                 .replaceFirst('StateError: ', '');

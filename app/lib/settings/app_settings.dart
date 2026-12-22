@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../ai/local_llm/llm_model_registry.dart';
 import '../vault/directory_vault_fs.dart';
 import 'home_motto_pref.dart';
 import 'wallpaper_pref.dart';
@@ -53,6 +54,10 @@ class AppSettings {
     this.aiAgentTools = true,
     this.activeChatModelId = 'deepseek_cloud',
     this.activeKbModelId = 'deepseek_cloud',
+    this.defaultAiModelId = defaultQuickActionModelId,
+    this.defaultAiThinkingLevel = 'minimal',
+    this.defaultAiModelExplicit = false,
+    Map<String, String>? aiModelThinkingLevels,
     this.fontScale = 1,
     this.calendarDateScale = 1,
     this.calendarAgendaScale = 1,
@@ -80,6 +85,7 @@ class AppSettings {
     Map<String, WallpaperPref>? wallpapers,
     Map<String, Map<String, String>>? aiProfiles,
   }) : aiProfiles = aiProfiles ?? {},
+       aiModelThinkingLevels = aiModelThinkingLevels ?? {},
        wallpapers = wallpapers ?? {},
        recentAccents = recentAccents ?? <String>[];
 
@@ -121,13 +127,49 @@ class AppSettings {
   /// Missing in older settings files: defaults to enabled.
   bool aiAgentTools;
 
-  /// Active LLM model identifier for AI Assistant (`deepseek_cloud` or local
-  /// Qwen model id). Missing in older settings files: defaults to cloud.
+  /// Active LLM model identifier for AI Assistant (`gemini_*`, `deepseek_cloud`
+  /// or local Qwen model id). Independent from quick-action defaults.
   String activeChatModelId;
 
   /// Active LLM model identifier for Knowledge Base extraction & study tools.
   /// Missing in older settings files: defaults to cloud.
   String activeKbModelId;
+
+  /// Default model for quick actions (translation, polishing, etc.) configured
+  /// in Settings -> AI. Defaults to Gemini Helium.
+  String defaultAiModelId;
+
+  /// Default thinking level wire value for quick actions. Defaults to `minimal`
+  /// (Helium lowest thinking level).
+  String defaultAiThinkingLevel;
+
+  /// Whether the user explicitly chose [defaultAiModelId] in Settings.
+  bool defaultAiModelExplicit;
+
+  /// Per-model remembered thinking level preferences for the AI Assistant.
+  /// Keyed by model id (`gemini_helium`, `gemini_neon`, `gemini_carbon`,
+  /// `deepseek_cloud`). Independent from [defaultAiThinkingLevel].
+  Map<String, String> aiModelThinkingLevels;
+
+  AiThinkingLevel? chatThinkingLevelFor(String modelId) {
+    final stored = AiThinkingLevel.parse(aiModelThinkingLevels[modelId]);
+    return LlmModelRegistry.clampThinkingLevel(modelId, stored);
+  }
+
+  void setChatThinkingLevel(String modelId, AiThinkingLevel level) {
+    final clamped = LlmModelRegistry.clampThinkingLevel(modelId, level);
+    if (clamped == null) {
+      aiModelThinkingLevels.remove(modelId);
+    } else {
+      aiModelThinkingLevels[modelId] = clamped.wireValue;
+    }
+  }
+
+  AiThinkingLevel? get effectiveDefaultAiThinkingLevel =>
+      LlmModelRegistry.clampThinkingLevel(
+        defaultAiModelId,
+        AiThinkingLevel.parse(defaultAiThinkingLevel),
+      );
   double fontScale, calendarDateScale, calendarAgendaScale, calendarFraction;
   String accent;
   String accentHex;
@@ -331,7 +373,44 @@ class AppSettings {
     return '/${segs.join('/')}';
   }
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
+  static String _defaultAiModelId(Object? value) {
+    if (value is String && value.trim().isNotEmpty) {
+      final spec = LlmModelRegistry.byId(value.trim());
+      if (spec != null) return spec.id;
+    }
+    return defaultQuickActionModelId;
+  }
+
+  static String _defaultAiThinkingLevel(String modelId, Object? value) {
+    final parsed = value is String ? AiThinkingLevel.parse(value) : null;
+    final preferred = parsed ??
+        (modelId == defaultQuickActionModelId
+            ? defaultQuickActionThinkingLevel
+            : null);
+    final clamped = LlmModelRegistry.clampThinkingLevel(modelId, preferred);
+    return clamped?.wireValue ?? '';
+  }
+
+  static Map<String, String> _thinkingLevelMap(Object? value) {
+    if (value is! Map) return {};
+    final out = <String, String>{};
+    value.forEach((key, raw) {
+      if (key is! String || raw is! String) return;
+      final spec = LlmModelRegistry.byId(key.trim());
+      if (spec == null || !spec.supportsThinking) return;
+      final level = AiThinkingLevel.parse(raw);
+      if (level == null) return;
+      final clamped = LlmModelRegistry.clampThinkingLevel(spec.id, level);
+      if (clamped != null) {
+        out[spec.id] = clamped.wireValue;
+      }
+    });
+    return out;
+  }
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final defaultModelId = _defaultAiModelId(json['defaultAiModelId']);
+    return AppSettings(
     vaultPath: _stringValue(json['vaultPath'], defaultVaultPath()),
     vaultUri: _stringValue(json['vaultUri'], ''),
     vaultLabel: _stringValue(json['vaultLabel'], ''),
@@ -347,6 +426,13 @@ class AppSettings {
     aiAgentTools: _boolValue(json['aiAgentTools'], true),
     activeChatModelId: _modelId(json['activeChatModelId']),
     activeKbModelId: _modelId(json['activeKbModelId']),
+    defaultAiModelId: defaultModelId,
+    defaultAiThinkingLevel: _defaultAiThinkingLevel(
+      defaultModelId,
+      json['defaultAiThinkingLevel'],
+    ),
+    defaultAiModelExplicit: _boolValue(json['defaultAiModelExplicit'], false),
+    aiModelThinkingLevels: _thinkingLevelMap(json['aiModelThinkingLevels']),
     fontScale: _number(json['fontScale'], 1, .8, 1.4),
     calendarDateScale: _number(json['calendarDateScale'], 1, .8, 1.5),
     calendarAgendaScale: _number(json['calendarAgendaScale'], 1, .8, 1.5),
@@ -407,6 +493,7 @@ class AppSettings {
     wallpapers: _wallpapers(json['wallpapers']),
     aiProfiles: _profiles(json['aiProfiles']),
   ).._original = Map.of(json);
+  }
 
   static List<String> _stringList(Object? value) {
     if (value is! List) return <String>[];
@@ -461,6 +548,10 @@ class AppSettings {
     'aiAgentTools': aiAgentTools,
     'activeChatModelId': activeChatModelId,
     'activeKbModelId': activeKbModelId,
+    'defaultAiModelId': defaultAiModelId,
+    'defaultAiThinkingLevel': defaultAiThinkingLevel,
+    'defaultAiModelExplicit': defaultAiModelExplicit,
+    'aiModelThinkingLevels': aiModelThinkingLevels,
     'fontScale': fontScale,
     'calendarDateScale': calendarDateScale,
     'calendarAgendaScale': calendarAgendaScale,

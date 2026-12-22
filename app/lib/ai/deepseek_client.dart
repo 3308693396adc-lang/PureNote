@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'sse.dart';
 import 'ai_preferences.dart';
+import 'local_llm/llm_model_registry.dart';
 
 /// Resolves an API endpoint path against [baseUrl], normalizing slashes and
 /// avoiding a duplicate `/v1` segment when [baseUrl] already ends with `/v1`.
@@ -56,6 +57,7 @@ Future<List<int>> _encodeRequest(
   String? systemPrompt,
   List<AiMessage> messages, {
   List<Map<String, dynamic>>? tools,
+  AiThinkingLevel? thinkingLevel,
 }) => Isolate.run(
   () => utf8.encode(
     jsonEncode(
@@ -66,6 +68,7 @@ Future<List<int>> _encodeRequest(
           ...messages.map((message) => message.toJson()),
         ],
         tools: tools,
+        thinkingLevel: thinkingLevel,
       ),
     ),
   ),
@@ -80,6 +83,8 @@ class AiMessage {
     this.imageDataUrls = const [],
     this.toolCalls,
     this.toolCallId,
+    this.toolName,
+    this.thoughtSignature,
   });
 
   final String role;
@@ -89,6 +94,8 @@ class AiMessage {
   final List<String> imageDataUrls;
   final List<AiToolCall>? toolCalls;
   final String? toolCallId;
+  final String? toolName;
+  final String? thoughtSignature;
 
   List<String> get allImageDataUrls {
     final result = <String>[];
@@ -226,12 +233,14 @@ class DeepSeekClient {
   DeepSeekClient({
     HttpClient? httpClient,
     this.inactivityTimeout = const Duration(seconds: 60),
+    this.thinkingLevel,
   }) : _owned = httpClient == null,
        _client = httpClient ?? HttpClient();
 
   final HttpClient _client;
   final bool _owned;
   final Duration inactivityTimeout;
+  final AiThinkingLevel? thinkingLevel;
   final _inflight = <_InflightRequest>{};
   bool _closed = false;
 
@@ -394,6 +403,7 @@ class DeepSeekClient {
       systemPrompt,
       messages,
       tools: tools,
+      thinkingLevel: thinkingLevel,
     );
     if (token.isCancelled) throw const AiRequestCancelled();
     request.add(body);

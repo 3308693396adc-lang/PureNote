@@ -1407,6 +1407,9 @@ class TransferService {
         value
           ..remove('apiKey')
           ..remove('deepseekApiKey')
+          ..remove('geminiApiKey')
+          ..remove('gemini_api_key')
+          ..remove('googleApiKey')
           ..remove('token')
           ..remove('password');
         return Uint8List.fromList(utf8.encode(jsonEncode(value)));

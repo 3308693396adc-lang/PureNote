@@ -255,10 +255,26 @@ class OcrText {
 
 /// Conservative capability map: unknown providers/models use OCR, never pretend to see images.
 bool scanSupportsVision(String baseUrl, String model) {
+  final cleanModel = model.trim();
+  if (const {
+    'gemini-helium',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini_helium',
+    'gemini_neon',
+    'gemini_carbon',
+  }.contains(cleanModel)) {
+    return true;
+  }
   final uri = Uri.tryParse(baseUrl);
+  if (uri?.scheme == 'https' &&
+      uri?.host == 'generativelanguage.googleapis.com' &&
+      cleanModel.toLowerCase().contains('gemini')) {
+    return true;
+  }
   return uri?.scheme == 'https' &&
       uri?.host == 'api.deepseek.com' &&
-      {'deepseek-flash', 'deepseek-v4-flash-vision-exp'}.contains(model.trim());
+      {'deepseek-flash', 'deepseek-v4-flash-vision-exp'}.contains(cleanModel);
 }
 
 class ScanAiDraft {

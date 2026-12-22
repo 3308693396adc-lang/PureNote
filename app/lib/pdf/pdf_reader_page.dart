@@ -13,6 +13,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../l10n/app_text.dart';
 import '../l10n/ui_text.dart';
 import '../markdown/html_codec.dart';
+import '../ai/local_llm/llm_model_registry.dart';
 import '../markdown/markdown_codec.dart';
 import '../model/document.dart';
 import '../scan/local_ocr_engine.dart';
@@ -1794,16 +1795,64 @@ class _PdfReaderPageState extends State<PdfReaderPage>
     final text = _selectedText.value.trim();
     if (text.isEmpty || !mounted) return;
     FocusManager.instance.primaryFocus?.unfocus();
-    final settings = widget.host?.settings ?? await AppSettings.load();
-    final apiKey = (await (widget.host?.secrets ?? SecretStore()).read()) ?? '';
+    final host = widget.host;
+    String baseUrl;
+    String apiKey;
+    String model;
+    String providerModelId;
+    AiThinkingLevel? thinkingLevel;
+    if (host != null) {
+      final quick = await host.resolveQuickAiRequest();
+      baseUrl = quick.baseUrl;
+      apiKey = quick.apiKey;
+      model = quick.target.model.effectiveApiModel.isNotEmpty
+          ? quick.target.model.effectiveApiModel
+          : host.settings.aiModel;
+      providerModelId = quick.target.model.id;
+      thinkingLevel = quick.target.thinkingLevel;
+    } else {
+      final settings = await AppSettings.load();
+      final secrets = SecretStore();
+      var deepSeekKey = '';
+      var geminiKey = '';
+      try {
+        deepSeekKey = (await secrets.read() ?? '').trim();
+      } catch (_) {}
+      try {
+        geminiKey = (await secrets.readGeminiKey() ?? '').trim();
+      } catch (_) {}
+      final target = LlmModelRegistry.resolveQuickActionTarget(
+        defaultModelId: settings.defaultAiModelId,
+        defaultThinkingLevel: settings.defaultAiThinkingLevel,
+        explicitlyConfigured: settings.defaultAiModelExplicit,
+        hasGeminiApiKey: geminiKey.isNotEmpty,
+        hasDeepSeekApiKey: deepSeekKey.isNotEmpty,
+        downloadedLocalIds: const {},
+        deepSeekModelName: settings.aiModel,
+      );
+      baseUrl = target.model.isGemini
+          ? geminiOfficialBaseUrl
+          : settings.aiBaseUrl;
+      apiKey = target.model.isLocal
+          ? ''
+          : (target.model.isGemini ? geminiKey : deepSeekKey);
+      model = target.model.effectiveApiModel.isNotEmpty
+          ? target.model.effectiveApiModel
+          : settings.aiModel;
+      providerModelId = target.model.id;
+      thinkingLevel = target.thinkingLevel;
+    }
     if (!mounted) return;
     await showSelectionTranslationDialog(
       context: context,
       sourceText: text,
       surroundingContext: _selectedContext.isEmpty ? null : _selectedContext,
-      baseUrl: settings.aiBaseUrl,
+      baseUrl: baseUrl,
       apiKey: apiKey,
-      model: settings.aiModel,
+      model: model,
+      providerModelId: providerModelId,
+      thinkingLevel: thinkingLevel,
+      llmRouter: host?.llmRouter,
     );
   }
 

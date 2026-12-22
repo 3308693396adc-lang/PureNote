@@ -9,6 +9,7 @@ import '../l10n/ui_text.dart';
 import '../state/app_host.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_surface.dart';
+import 'ai_brand_icon.dart';
 import 'components.dart';
 
 /// Settings -> Local Offline Models (Qwen) management page.
@@ -99,6 +100,12 @@ class _LocalLlmModelsPageState extends State<LocalLlmModelsPage> {
     }
     if (widget.host.settings.activeKbModelId == state.spec.id) {
       widget.host.settings.activeKbModelId = deepseekCloudModelId;
+      settingsChanged = true;
+    }
+    if (widget.host.settings.defaultAiModelId == state.spec.id) {
+      widget.host.settings.defaultAiModelId = defaultQuickActionModelId;
+      widget.host.settings.defaultAiThinkingLevel =
+          defaultQuickActionThinkingLevel.wireValue;
       settingsChanged = true;
     }
     if (settingsChanged) {
@@ -252,7 +259,7 @@ class _LocalLlmModelsPageState extends State<LocalLlmModelsPage> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const IconBadge(Icons.smart_toy_outlined, size: 42),
+              const AiBrandBadge(brand: AiBrand.qwen, size: 42),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

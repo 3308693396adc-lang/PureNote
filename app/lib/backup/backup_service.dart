@@ -388,6 +388,9 @@ class BackupService {
       if (json is Map<String, dynamic>) {
         json.remove('apiKey');
         json.remove('deepseekApiKey');
+        json.remove('geminiApiKey');
+        json.remove('gemini_api_key');
+        json.remove('googleApiKey');
         json.remove('token');
         return Uint8List.fromList(utf8.encode(jsonEncode(json)));
       }

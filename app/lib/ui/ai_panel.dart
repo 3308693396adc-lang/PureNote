@@ -17,6 +17,7 @@ import '../ai/local_llm/llm_model_registry.dart';
 import '../ai/phone_agent_bridge.dart';
 import '../ai/sse.dart';
 import '../ai/ai_usage.dart';
+import 'ai_brand_icon.dart';
 import 'ai_usage_badge.dart';
 import 'compact_more_menu.dart';
 import 'llm_model_switcher.dart';
@@ -972,31 +973,81 @@ class AiPanelState extends State<AiPanel> {
   final _tempRefs = <TempReference>[];
   var _showLatest = false;
   var _hasCloudApiKey = false;
+  var _hasGeminiApiKey = false;
   final List<_TempAttachment> _tempAttachments = [];
 
   ProjectStore get _store => widget.host.projects;
 
   Future<void> _refreshCloudKeyFlag() async {
+    var hasDeepSeek = false;
+    var hasGemini = false;
     try {
       final k = await widget.host.secrets.read();
-      final has = k != null && k.trim().isNotEmpty;
-      if (mounted && has != _hasCloudApiKey) {
-        setState(() => _hasCloudApiKey = has);
-      }
+      hasDeepSeek = k != null && k.trim().isNotEmpty;
     } catch (_) {
-      if (mounted && _hasCloudApiKey) {
-        setState(() => _hasCloudApiKey = false);
-      }
+      hasDeepSeek = false;
     }
+    try {
+      final gk = await widget.host.secrets.readGeminiKey();
+      hasGemini = gk != null && gk.trim().isNotEmpty;
+    } catch (_) {
+      hasGemini = false;
+    }
+    if (mounted &&
+        (hasDeepSeek != _hasCloudApiKey || hasGemini != _hasGeminiApiKey)) {
+      setState(() {
+        _hasCloudApiKey = hasDeepSeek;
+        _hasGeminiApiKey = hasGemini;
+      });
+    }
+  }
+
+  ResolvedLlmModel? _resolvedActiveChatModel() =>
+      widget.host.llmRouter.resolveActive(
+        preferredId: widget.host.settings.activeChatModelId,
+        hasCloudApiKey: _hasCloudApiKey,
+        hasGeminiApiKey: _hasGeminiApiKey,
+        cloudModelName: widget.host.settings.aiModel,
+      );
+
+  bool _supportsVisionForResolved(ResolvedLlmModel? resolved) {
+    if (resolved != null) {
+      if (resolved.isLocal) return false;
+      if (resolved.isGemini) return resolved.spec.supportsVision;
+      return scanSupportsVision(
+        widget.host.settings.aiBaseUrl,
+        widget.host.settings.aiModel,
+      );
+    }
+    if (LlmModelRegistry.isGeminiId(widget.host.settings.activeChatModelId)) {
+      return true;
+    }
+    return scanSupportsVision(
+      widget.host.settings.aiBaseUrl,
+      widget.host.settings.aiModel,
+    );
   }
 
   Future<void> _selectChatModel(ResolvedLlmModel chosen) async {
     widget.host.settings.activeChatModelId = chosen.id;
-    await widget.host.llmRouter.onModelSelected(chosen.id);
+    if (mounted) setState(() => _error = '');
+    unawaited(
+      widget.host.llmRouter.onModelSelected(chosen.id).catchError((Object _) {}),
+    );
     try {
       await widget.host.settings.save();
     } catch (_) {}
+  }
+
+  Future<void> _selectChatThinkingLevel(
+    String modelId,
+    AiThinkingLevel level,
+  ) async {
+    widget.host.settings.setChatThinkingLevel(modelId, level);
     if (mounted) setState(() => _error = '');
+    try {
+      await widget.host.settings.save();
+    } catch (_) {}
   }
 
   @override
@@ -1038,6 +1089,7 @@ class AiPanelState extends State<AiPanel> {
       oldWidget.host.aiChatsRevision.removeListener(_onExternalAiChatsSynced);
       widget.host.aiChatsRevision.addListener(_onExternalAiChatsSynced);
     }
+    unawaited(_refreshCloudKeyFlag());
     _onLibraryChanged();
   }
 
@@ -1177,21 +1229,42 @@ class AiPanelState extends State<AiPanel> {
       setState(() => _error = "AI is disabled in Settings.");
       return;
     }
-    if (_turns.any((turn) => turn.hasImages) &&
-        !scanSupportsVision(
-          widget.host.settings.aiBaseUrl,
-          widget.host.settings.aiModel,
-        )) {
+    String? deepSeekKey;
+    String? geminiKey;
+    try {
+      deepSeekKey = await widget.host.secrets.read();
+    } catch (_) {
+      deepSeekKey = null;
+    }
+    try {
+      geminiKey = await widget.host.secrets.readGeminiKey();
+    } catch (_) {
+      geminiKey = null;
+    }
+    if (!mounted) return;
+    final hasDeepSeekKey = deepSeekKey != null && deepSeekKey.trim().isNotEmpty;
+    final hasGeminiKey = geminiKey != null && geminiKey.trim().isNotEmpty;
+    if (hasDeepSeekKey != _hasCloudApiKey ||
+        hasGeminiKey != _hasGeminiApiKey) {
+      setState(() {
+        _hasCloudApiKey = hasDeepSeekKey;
+        _hasGeminiApiKey = hasGeminiKey;
+      });
+    }
+    final resolvedActive = widget.host.llmRouter.resolveActive(
+      preferredId: widget.host.settings.activeChatModelId,
+      hasCloudApiKey: hasDeepSeekKey,
+      hasGeminiApiKey: hasGeminiKey,
+      cloudModelName: widget.host.settings.aiModel,
+    );
+    final vision = _supportsVisionForResolved(resolvedActive);
+    if (_turns.any((turn) => turn.hasImages) && !vision) {
       setState(
         () => _error = 'This conversation contains images. Use a vision model or start a new chat.',
       );
       return;
     }
     final draftsSnapshot = List<ScanAiDraft>.of(_imageDrafts);
-    final vision = scanSupportsVision(
-      widget.host.settings.aiBaseUrl,
-      widget.host.settings.aiModel,
-    );
     var sendImages = false;
     if (draftsSnapshot.any((d) => d.image != null)) {
       sendImages = vision;
@@ -1310,31 +1383,30 @@ class AiPanelState extends State<AiPanel> {
       );
       if (allowed != true || !mounted) return;
     }
-    String? key;
-    try {
-      key = await widget.host.secrets.read();
-    } catch (_) {
-      key = null;
-    }
-    if (!mounted) return;
-    final hasCloudKey = key != null && key.trim().isNotEmpty;
-    if (hasCloudKey != _hasCloudApiKey) {
-      setState(() => _hasCloudApiKey = hasCloudKey);
-    }
-    final preferredId = widget.host.settings.activeChatModelId;
-    final useLocal = LlmModelRegistry.isLocalId(preferredId) &&
-        widget.host.localModels.isDownloaded(preferredId);
-    final activeModelId = useLocal ? preferredId : deepseekCloudModelId;
-    final activeModelLabel = LlmModelRegistry.displayLabelFor(
-      activeModelId,
-      cloudModelName: widget.host.settings.aiModel,
-    );
-    if (!useLocal && !hasCloudKey) {
+    if (resolvedActive == null) {
       setState(
         () => _error = "No API key configured. Your Notes still work offline.",
       );
       return;
     }
+    final useLocal = resolvedActive.isLocal;
+    final useGemini = resolvedActive.isGemini;
+    final activeModelId = resolvedActive.id;
+    final activeModelLabel = resolvedActive.label;
+    final activeApiKey = useLocal
+        ? ''
+        : (useGemini ? (geminiKey ?? '').trim() : (deepSeekKey ?? '').trim());
+    final activeBaseUrl = useGemini
+        ? geminiOfficialBaseUrl
+        : widget.host.settings.aiBaseUrl;
+    final activeApiModel = useLocal
+        ? activeModelId
+        : (resolvedActive.spec.apiModelId.isNotEmpty
+              ? resolvedActive.spec.apiModelId
+              : widget.host.settings.aiModel);
+    final activeThinkingLevel = useLocal
+        ? null
+        : widget.host.settings.chatThinkingLevelFor(activeModelId);
     if (_restoringChat) {
       setState(
         () => _error = "Restoring your last chat. Please wait and retry.",
@@ -1482,11 +1554,14 @@ class AiPanelState extends State<AiPanel> {
     if (!mounted) return;
     final generation = ++_generation;
     final client = widget.clientFactory?.call() ??
-        widget.host.llmRouter.createClientFor(activeModelId);
+        widget.host.llmRouter.createClientFor(
+          activeModelId,
+          thinkingLevel: activeThinkingLevel,
+        );
     _client = client;
     final assistant = _turns.last;
-    final usageBase = widget.host.settings.aiBaseUrl;
-    final usageModel = widget.host.settings.aiModel;
+    final usageBase = activeBaseUrl;
+    final usageModel = activeApiModel;
     if (!useLocal) {
       assistant.extra['aiUsage'] = const AiUsage(missing: 1).toJson();
     } else {
@@ -1519,11 +1594,12 @@ class AiPanelState extends State<AiPanel> {
       for (var round = 0; round < maxRounds; round++) {
         final calls = ToolCallAccumulator();
         final roundText = StringBuffer();
+        String? roundThoughtSignature;
         Map<String, dynamic>? roundUsage;
         await client.streamWithTools(
-          baseUrl: widget.host.settings.aiBaseUrl,
-          apiKey: key ?? '',
-          model: useLocal ? activeModelId : widget.host.settings.aiModel,
+          baseUrl: activeBaseUrl,
+          apiKey: activeApiKey,
+          model: activeApiModel,
           systemPrompt: _systemPrompt(),
           messages: apiMessages,
           // The final round is text-only so the model always answers.
@@ -1531,6 +1607,10 @@ class AiPanelState extends State<AiPanel> {
           onDelta: (delta) {
             if (generation != _generation || !mounted) return;
             if (delta.usage != null) roundUsage = delta.usage;
+            if (delta.thoughtSignature != null &&
+                delta.thoughtSignature!.isNotEmpty) {
+              roundThoughtSignature = delta.thoughtSignature;
+            }
             if (delta.toolCalls.isNotEmpty) calls.addAll(delta.toolCalls);
             if (delta.done) return;
             assistant.content += delta.content;
@@ -1568,6 +1648,7 @@ class AiPanelState extends State<AiPanel> {
             role: 'assistant',
             content: roundText.toString(),
             toolCalls: requested,
+            thoughtSignature: roundThoughtSignature,
           ),
         );
         for (final call in requested) {
@@ -1584,6 +1665,7 @@ class AiPanelState extends State<AiPanel> {
             AiMessage(
               role: 'tool',
               toolCallId: call.id,
+              toolName: call.name,
               content: result.toolContent,
             ),
           );
@@ -1603,7 +1685,7 @@ class AiPanelState extends State<AiPanel> {
       assistant.content = assistant.content.trimRight();
     } catch (error) {
       if (generation == _generation && mounted) {
-        final message = publicAiFailure(error, apiKey: key);
+        final message = publicAiFailure(error, apiKey: activeApiKey);
         setState(
           () => _error = message
               .replaceFirst('Bad state: ', '')
@@ -3530,12 +3612,15 @@ class AiPanelState extends State<AiPanel> {
                           ),
                         ],
                 ),
-                child: Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 26,
-                  color: dark
-                      ? paper.menuActiveInk
-                      : const Color(0xFF2D439E),
+                child: Center(
+                  child: AiBrandIcon(
+                    brand:
+                        _resolvedActiveChatModel()?.brand ??
+                        LlmModelRegistry.brandForModelId(
+                          widget.host.settings.activeChatModelId,
+                        ),
+                    size: 28,
+                  ),
                 ),
               ),
               const SizedBox(height: 20),
@@ -4929,41 +5014,100 @@ class AiPanelState extends State<AiPanel> {
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           _buildComposerPlusMenu(),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: LlmModelQuickPill(
-                              key: const ValueKey('ai-chat-model-switcher'),
-                              host: widget.host,
-                              hasCloudApiKey: _hasCloudApiKey,
-                              activeModelId:
-                                  widget.host.settings.activeChatModelId,
-                              enabled: !_streaming && !_busySending,
-                              compact: bodyWidth < 420 || compact,
-                              pickerTitle: '切换对话模型',
-                              onSelected: _selectChatModel,
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: ListenableBuilder(
+                              listenable: widget.host.localModels,
+                              builder: (context, _) {
+                                final activeResolved =
+                                    _resolvedActiveChatModel();
+                                final showThinking =
+                                    activeResolved != null &&
+                                    activeResolved.spec.supportsThinking;
+                                final compactPills =
+                                    bodyWidth < 430 || compact;
+                                return Row(
+                                  children: [
+                                    Flexible(
+                                      child: LlmModelQuickPill(
+                                        key: const ValueKey(
+                                          'ai-chat-model-switcher',
+                                        ),
+                                        host: widget.host,
+                                        hasCloudApiKey: _hasCloudApiKey,
+                                        hasGeminiApiKey: _hasGeminiApiKey,
+                                        activeModelId: widget
+                                            .host
+                                            .settings
+                                            .activeChatModelId,
+                                        enabled: !_streaming && !_busySending,
+                                        compact: compactPills,
+                                        onSelected: _selectChatModel,
+                                      ),
+                                    ),
+                                    AnimatedSize(
+                                      duration: const Duration(
+                                        milliseconds: 180,
+                                      ),
+                                      curve: Curves.easeOutCubic,
+                                      alignment: Alignment.centerLeft,
+                                      child: showThinking
+                                          ? Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 6,
+                                              ),
+                                              child: LlmThinkingLevelPill(
+                                                key: const ValueKey(
+                                                  'ai-chat-thinking-switcher',
+                                                ),
+                                                modelId: activeResolved.id,
+                                                selectedLevel: widget
+                                                    .host
+                                                    .settings
+                                                    .chatThinkingLevelFor(
+                                                      activeResolved.id,
+                                                    ),
+                                                enabled:
+                                                    !_streaming &&
+                                                    !_busySending,
+                                                compact: compactPills,
+                                                onSelected: (level) =>
+                                                    _selectChatThinkingLevel(
+                                                      activeResolved.id,
+                                                      level,
+                                                    ),
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                    if (widget.host.session.markdown != null &&
+                                        bodyWidth >= 600)
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 8),
+                                        child: FilterChip(
+                                          visualDensity: VisualDensity.compact,
+                                          avatar: const Icon(
+                                            Icons.attach_file_rounded,
+                                            size: 15,
+                                          ),
+                                          label: const UiText(
+                                            AppText
+                                                .confirmReferencesBeforeSending,
+                                          ),
+                                          selected: _useContext,
+                                          onSelected: _streaming
+                                              ? null
+                                              : (v) => setState(
+                                                  () => _useContext = v,
+                                                ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
-                          if (widget.host.session.markdown != null &&
-                              bodyWidth >= 560)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: FilterChip(
-                                visualDensity: VisualDensity.compact,
-                                avatar: const Icon(
-                                  Icons.attach_file_rounded,
-                                  size: 15,
-                                ),
-                                label: const UiText(
-                                  AppText.confirmReferencesBeforeSending,
-                                ),
-                                selected: _useContext,
-                                onSelected: _streaming
-                                    ? null
-                                    : (v) => setState(() => _useContext = v),
-                              ),
-                            ),
-                          const SizedBox(width: 8),
-                          const Spacer(),
+                          const SizedBox(width: 6),
                           SpringPressScale(
                             enabled: _streaming || !_busySending,
                             pressedScale: 0.92,
@@ -6910,23 +7054,19 @@ class AiPanelState extends State<AiPanel> {
                 width: 22,
                 height: 22,
                 decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [paper.mistLavender, paper.mistMint],
-                  ),
+                  color: paper.iconBoxFill,
                   borderRadius: BorderRadius.circular(7),
                   border: Border.all(
                     color: paper.menuBorder,
-                    width: 0.9,
+                    width: 0.85,
                   ),
                 ),
-                child: Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 12,
-                  color: dark
-                      ? paper.menuActiveInk
-                      : const Color(0xFF2D439E),
+                child: Center(
+                  child: AiBrandIcon.forModelId(
+                    turn.modelId,
+                    fallbackLabel: turn.modelLabel,
+                    size: 14,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),

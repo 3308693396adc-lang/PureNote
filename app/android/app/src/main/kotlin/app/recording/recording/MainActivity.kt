@@ -209,9 +209,12 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
-                        "read" -> result.success(readSecret())
+                        "read" -> result.success(readSecret(call.argument<String>("slot")))
                         "write" -> {
-                            writeSecret(call.argument<String>("value") ?: "")
+                            writeSecret(
+                                call.argument<String>("value") ?: "",
+                                call.argument<String>("slot"),
+                            )
                             result.success(null)
                         }
                         else -> result.notImplemented()
@@ -839,8 +842,13 @@ class MainActivity : FlutterActivity() {
         return generator.generateKey()
     }
 
-    private fun readSecret(): String? {
-        val stored = prefs().getString("api", null) ?: return null
+    private fun prefKeyForSlot(slot: String?): String = when (slot) {
+        "gemini" -> "gemini_api"
+        else -> "api"
+    }
+
+    private fun readSecret(slot: String? = null): String? {
+        val stored = prefs().getString(prefKeyForSlot(slot), null) ?: return null
         val combined = Base64.decode(stored, Base64.NO_WRAP)
         if (combined.size <= 12) return null
         val iv = combined.copyOfRange(0, 12)
@@ -850,9 +858,10 @@ class MainActivity : FlutterActivity() {
         return cipher.doFinal(cipherText).toString(Charsets.UTF_8)
     }
 
-    private fun writeSecret(value: String) {
+    private fun writeSecret(value: String, slot: String? = null) {
+        val key = prefKeyForSlot(slot)
         if (value.isEmpty()) {
-            prefs().edit().remove("api").apply()
+            prefs().edit().remove(key).apply()
             return
         }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -862,7 +871,7 @@ class MainActivity : FlutterActivity() {
         val combined = ByteArray(iv.size + encrypted.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-        prefs().edit().putString("api", Base64.encodeToString(combined, Base64.NO_WRAP)).apply()
+        prefs().edit().putString(key, Base64.encodeToString(combined, Base64.NO_WRAP)).apply()
     }
 
     private class CrashSafeWebViewClient(

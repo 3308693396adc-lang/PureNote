@@ -32,6 +32,14 @@ const Map<String, String> chineseToEnglish = {
   "AI 补充内容，没有教材原文可引用。": "AI supplement without supporting textbook text.",
   "AI 连接设置已保存": "AI connection settings saved",
   "AI 项目": "AI Projects",
+  "Gemini API Key": "Gemini API Key",
+  "默认思考程度": "Default Thinking Level",
+  "本地模型管理": "Local Model Management",
+  "清除 Gemini API Key？": "Clear Gemini API Key?",
+  "之后使用 Gemini 需要重新配置密钥，现有记录和对话不会删除。":
+      "You will need to re-enter the key to use Gemini. Existing notes and chats are kept.",
+  "密钥仅保存在本机安全存储，禁止同步、备份与写入日志。":
+      "Stored locally in system secure storage only. Never synced, backed up, or logged.",
   "API Key 无效或已失效": "API key is invalid or expired",
   "API 地址": "API URL",
   "API 地址（留空沿用）": "API URL (leave blank to inherit)",

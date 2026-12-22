@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:collection';
 
 import 'deepseek_client.dart';
+import 'local_llm/llm_model_registry.dart';
+import 'local_llm/llm_provider_router.dart';
 
 /// Target language mode for selection translation.
 enum TranslationTarget {
@@ -378,14 +380,17 @@ ParsedTranslationResult parseTranslationResponse(
 
 /// DeepSeek selection translation service with lightweight session LRU cache.
 class TranslationService {
-  TranslationService({DeepSeekClient Function()? clientFactory})
-    : _clientFactory = clientFactory ?? (() => DeepSeekClient());
+  TranslationService({
+    this.clientFactory,
+    this.router,
+  });
 
   static final TranslationService instance = TranslationService();
 
   static const int _maxCacheEntries = 120;
   static const String _promptVersion = 'v2';
-  final DeepSeekClient Function() _clientFactory;
+  final DeepSeekClient Function()? clientFactory;
+  final LlmProviderRouter? router;
   final LinkedHashMap<String, String> _cache = LinkedHashMap<String, String>();
 
   String _cacheKey({
@@ -393,9 +398,13 @@ class TranslationService {
     String? context,
     required TranslationTarget target,
     required String model,
+    String? providerModelId,
+    AiThinkingLevel? thinkingLevel,
   }) {
     final normCtx = normalizeTranslationContext(text, context) ?? '';
-    return '$_promptVersion|${target.name}|$model|${text.trim()}|$normCtx';
+    final prov = (providerModelId ?? '').trim();
+    final lvl = thinkingLevel?.wireValue ?? '';
+    return '$_promptVersion|${target.name}|$prov|$model|$lvl|${text.trim()}|$normCtx';
   }
 
   String? lookupCache({
@@ -403,12 +412,16 @@ class TranslationService {
     String? context,
     required TranslationTarget target,
     required String model,
+    String? providerModelId,
+    AiThinkingLevel? thinkingLevel,
   }) {
     final key = _cacheKey(
       text: text,
       context: context,
       target: target,
       model: model,
+      providerModelId: providerModelId,
+      thinkingLevel: thinkingLevel,
     );
     final hit = _cache.remove(key);
     if (hit != null) {
@@ -428,7 +441,8 @@ class TranslationService {
 
   void clearCache() => _cache.clear();
 
-  /// Streams a context-aware translation from DeepSeek.
+  /// Streams a context-aware translation from the configured AI model
+  /// (Gemini Helium/Neon/Carbon, DeepSeek, or local Qwen).
   /// Returns the final cleaned raw response (parse with [parseTranslationResponse]).
   Future<String> translateStream({
     required String text,
@@ -437,6 +451,9 @@ class TranslationService {
     required String baseUrl,
     required String apiKey,
     required String model,
+    String? providerModelId,
+    AiThinkingLevel? thinkingLevel,
+    LlmProviderRouter? llmRouter,
     required void Function(String partialText) onProgress,
     AiCancelToken? cancelToken,
     bool bypassCache = false,
@@ -448,11 +465,26 @@ class TranslationService {
       cleanText,
       requested: target,
     );
+    final effectiveProviderId = (providerModelId ?? '').trim();
+    final isLocal =
+        effectiveProviderId.isNotEmpty &&
+        LlmModelRegistry.isLocalId(effectiveProviderId);
+    final isGemini =
+        effectiveProviderId.isNotEmpty &&
+        LlmModelRegistry.isGeminiId(effectiveProviderId);
+    final effectiveLevel = effectiveProviderId.isNotEmpty
+        ? LlmModelRegistry.clampThinkingLevel(
+            effectiveProviderId,
+            thinkingLevel,
+          )
+        : thinkingLevel;
     final key = _cacheKey(
       text: cleanText,
       context: context,
       target: effectiveTarget,
       model: model,
+      providerModelId: effectiveProviderId,
+      thinkingLevel: effectiveLevel,
     );
 
     if (!bypassCache) {
@@ -464,8 +496,10 @@ class TranslationService {
       }
     }
 
-    if (apiKey.trim().isEmpty) {
-      throw StateError('MISSING_DEEPSEEK_API_KEY');
+    if (!isLocal && apiKey.trim().isEmpty) {
+      throw StateError(
+        isGemini ? 'MISSING_GEMINI_API_KEY' : 'MISSING_DEEPSEEK_API_KEY',
+      );
     }
 
     final prompts = buildTranslationPrompts(
@@ -473,13 +507,39 @@ class TranslationService {
       context: context,
       target: effectiveTarget,
     );
-    final client = _clientFactory();
+    final activeRouter = llmRouter ?? router;
     final buffer = StringBuffer();
-    try {
-      await client.stream(
-        baseUrl: baseUrl,
-        apiKey: apiKey,
-        model: model,
+    if (clientFactory != null) {
+      final client = clientFactory!();
+      try {
+        await client.stream(
+          baseUrl: baseUrl,
+          apiKey: apiKey,
+          model: model,
+          systemPrompt: prompts.systemPrompt,
+          messages: [AiMessage(role: 'user', content: prompts.userPrompt)],
+          cancelToken: cancelToken,
+          onDelta: (delta) {
+            if (cancelToken?.isCancelled == true) return;
+            if (delta.content.isNotEmpty) {
+              buffer.write(delta.content);
+              onProgress(cleanTranslationOutput(buffer.toString()));
+            }
+          },
+        );
+      } finally {
+        client.close();
+      }
+    } else if (effectiveProviderId.isNotEmpty) {
+      final targetRouter = activeRouter ?? LlmProviderRouter();
+      await targetRouter.streamChat(
+        providerModelId: effectiveProviderId,
+        cloudBaseUrl: baseUrl,
+        cloudApiKey: apiKey,
+        cloudModelName: model,
+        geminiBaseUrl: baseUrl.trim().isEmpty ? geminiOfficialBaseUrl : baseUrl,
+        geminiApiKey: apiKey,
+        thinkingLevel: effectiveLevel,
         systemPrompt: prompts.systemPrompt,
         messages: [AiMessage(role: 'user', content: prompts.userPrompt)],
         cancelToken: cancelToken,
@@ -491,13 +551,32 @@ class TranslationService {
           }
         },
       );
-      final finalResult = cleanTranslationOutput(buffer.toString());
-      if (finalResult.isNotEmpty && cancelToken?.isCancelled != true) {
-        _storeCache(key, finalResult);
+    } else {
+      final client = DeepSeekClient(thinkingLevel: effectiveLevel);
+      try {
+        await client.stream(
+          baseUrl: baseUrl,
+          apiKey: apiKey,
+          model: model,
+          systemPrompt: prompts.systemPrompt,
+          messages: [AiMessage(role: 'user', content: prompts.userPrompt)],
+          cancelToken: cancelToken,
+          onDelta: (delta) {
+            if (cancelToken?.isCancelled == true) return;
+            if (delta.content.isNotEmpty) {
+              buffer.write(delta.content);
+              onProgress(cleanTranslationOutput(buffer.toString()));
+            }
+          },
+        );
+      } finally {
+        client.close();
       }
-      return finalResult;
-    } finally {
-      client.close();
     }
+    final finalResult = cleanTranslationOutput(buffer.toString());
+    if (finalResult.isNotEmpty && cancelToken?.isCancelled != true) {
+      _storeCache(key, finalResult);
+    }
+    return finalResult;
   }
 }

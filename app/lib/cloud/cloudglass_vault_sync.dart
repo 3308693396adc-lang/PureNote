@@ -2308,6 +2308,9 @@ class CloudGlassVaultSync {
       if (decoded is Map<String, dynamic>) {
         decoded.remove('apiKey');
         decoded.remove('deepseekApiKey');
+        decoded.remove('geminiApiKey');
+        decoded.remove('gemini_api_key');
+        decoded.remove('googleApiKey');
         decoded.remove('token');
         decoded.remove('bridge_token');
         decoded.remove('vaultPath');

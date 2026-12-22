@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../ai/local_llm/llm_model_registry.dart';
 import '../ai/local_llm/llm_provider_router.dart';
 import '../ai/local_llm/local_llm_runtime_manager.dart';
 import '../ai/local_llm/local_model_manager.dart';
@@ -64,6 +65,48 @@ class AppHost {
   final LocalLlmRuntimeManager localLlmRuntime;
   final TsnetService tsnet;
   late final LlmProviderRouter llmRouter;
+
+  /// Resolves the active model, thinking level, API key, and endpoint for quick
+  /// actions (translation, OCR polish, vision recognition, mind-map review),
+  /// strictly governed by Settings -> AI defaults (default: Gemini Helium at
+  /// `minimal` thinking) and decoupled from AI Assistant chat selections.
+  Future<({
+    ResolvedQuickAiTarget target,
+    String apiKey,
+    String baseUrl,
+    String deepSeekApiKey,
+    String geminiApiKey,
+  })> resolveQuickAiRequest() async {
+    var deepSeekKey = '';
+    var geminiKey = '';
+    try {
+      deepSeekKey = (await secrets.read() ?? '').trim();
+    } catch (_) {}
+    try {
+      geminiKey = (await secrets.readGeminiKey() ?? '').trim();
+    } catch (_) {}
+
+    final target = LlmModelRegistry.resolveQuickActionTarget(
+      defaultModelId: settings.defaultAiModelId,
+      defaultThinkingLevel: settings.defaultAiThinkingLevel,
+      explicitlyConfigured: settings.defaultAiModelExplicit,
+      hasGeminiApiKey: geminiKey.isNotEmpty,
+      hasDeepSeekApiKey: deepSeekKey.isNotEmpty,
+      downloadedLocalIds: localModels.downloadedModelIds,
+      deepSeekModelName: settings.aiModel,
+    );
+    final isGemini = target.model.isGemini;
+    final isLocal = target.model.isLocal;
+    final apiKey = isLocal ? '' : (isGemini ? geminiKey : deepSeekKey);
+    final baseUrl = isGemini ? geminiOfficialBaseUrl : settings.aiBaseUrl;
+    return (
+      target: target,
+      apiKey: apiKey,
+      baseUrl: baseUrl,
+      deepSeekApiKey: deepSeekKey,
+      geminiApiKey: geminiKey,
+    );
+  }
   final session = SessionBridge();
   Future<void> chatWriteQueue = Future.value();
   FocusController? _focus;

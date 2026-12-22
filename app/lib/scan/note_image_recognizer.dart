@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import '../ai/deepseek_client.dart';
+import '../ai/gemini_client.dart';
+import '../ai/local_llm/llm_model_registry.dart';
 import '../ai/local_llm/llm_provider_router.dart';
 import '../markdown/html_codec.dart';
 import '../markdown/markdown_codec.dart';
@@ -323,17 +325,32 @@ class NoteImageRecognizer {
     required String baseUrl,
     required String apiKey,
     required String model,
+    String? providerModelId,
+    AiThinkingLevel? thinkingLevel,
     AiCancelToken? cancelToken,
     void Function(String partial)? onProgress,
   }) async {
     final prepared = await prepareAiImage(imageBytes);
-    final client = visionClientFactory?.call() ?? DeepSeekClient();
+    final isGemini =
+        LlmModelRegistry.isGeminiId(providerModelId) ||
+        LlmModelRegistry.isGeminiId(model);
+    final effectiveModel =
+        LlmModelRegistry.byId(providerModelId)?.apiModelId.isNotEmpty == true
+        ? LlmModelRegistry.byId(providerModelId)!.apiModelId
+        : model;
+    final effectiveBase = isGemini && baseUrl.trim().isEmpty
+        ? geminiOfficialBaseUrl
+        : baseUrl;
+    final client = visionClientFactory?.call() ??
+        (isGemini
+            ? GeminiClient(thinkingLevel: thinkingLevel)
+            : DeepSeekClient(thinkingLevel: thinkingLevel));
     final buffer = StringBuffer();
     try {
       await client.stream(
-        baseUrl: baseUrl,
+        baseUrl: effectiveBase,
         apiKey: apiKey,
-        model: model,
+        model: effectiveModel,
         systemPrompt: _visionSystemPrompt,
         cancelToken: cancelToken,
         messages: [
@@ -359,7 +376,7 @@ class NoteImageRecognizer {
     return NoteImageRecognitionResult(
       markdown: cleaned,
       plainText: cleaned,
-      engineLabel: 'AI Vision · $model',
+      engineLabel: 'AI Vision · $effectiveModel',
       tableCount: structure.tables,
       headingCount: structure.headings,
       listItemCount: structure.listItems,
@@ -376,6 +393,9 @@ class NoteImageRecognizer {
     required String cloudBaseUrl,
     required String cloudApiKey,
     required String cloudModelName,
+    String geminiBaseUrl = geminiOfficialBaseUrl,
+    String? geminiApiKey,
+    AiThinkingLevel? thinkingLevel,
     AiCancelToken? cancelToken,
     void Function(String partial)? onProgress,
   }) async {
@@ -391,6 +411,9 @@ class NoteImageRecognizer {
       cloudBaseUrl: cloudBaseUrl,
       cloudApiKey: cloudApiKey,
       cloudModelName: cloudModelName,
+      geminiBaseUrl: geminiBaseUrl,
+      geminiApiKey: geminiApiKey,
+      thinkingLevel: thinkingLevel,
       systemPrompt: _polishSystemPrompt,
       cancelToken: cancelToken,
       messages: [AiMessage(role: 'user', content: prompt.toString())],
@@ -404,10 +427,12 @@ class NoteImageRecognizer {
     final cleaned = sanitizeRecognizedMarkdown(buffer.toString());
     final finalMd = cleaned.isNotEmpty ? cleaned : sanitizeRecognizedMarkdown(ocrMarkdown);
     final structure = inspectRecognizedMarkdownStructure(finalMd);
+    final labelModel =
+        LlmModelRegistry.byId(providerModelId)?.displayName ?? cloudModelName;
     return NoteImageRecognitionResult(
       markdown: finalMd,
       plainText: plainText.trim().isNotEmpty ? plainText.trim() : finalMd,
-      engineLabel: 'AI Polish · $cloudModelName',
+      engineLabel: 'AI Polish · $labelModel',
       tableCount: structure.tables,
       headingCount: structure.headings,
       listItemCount: structure.listItems,

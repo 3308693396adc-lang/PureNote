@@ -13,10 +13,13 @@ import '../state/app_host.dart';
 import '../theme/accent.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_surface.dart';
+import 'ai_brand_icon.dart';
 import 'components.dart';
 import 'developer_settings_page.dart';
 import 'direct_cloud_login_dialogs.dart';
 import 'library_transfer.dart';
+import 'llm_model_switcher.dart';
+import 'local_llm_models_page.dart';
 import 'trash_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -41,8 +44,10 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   var _configured = false;
+  var _geminiConfigured = false;
   var _busy = false;
   var _keyUnavailable = false;
+  var _geminiKeyUnavailable = false;
   late double _fontScale;
 
   AppHost get host => widget.host;
@@ -73,16 +78,29 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _readKeyStatus() async {
+    var deepSeekConfigured = false;
+    var deepSeekUnavailable = false;
+    var geminiConfigured = false;
+    var geminiUnavailable = false;
     try {
       final value = await host.secrets.read();
-      if (mounted) {
-        setState(() {
-          _configured = value != null && value.isNotEmpty;
-          _keyUnavailable = false;
-        });
-      }
+      deepSeekConfigured = value != null && value.isNotEmpty;
     } catch (_) {
-      if (mounted) setState(() => _keyUnavailable = true);
+      deepSeekUnavailable = true;
+    }
+    try {
+      final value = await host.secrets.readGeminiKey();
+      geminiConfigured = value != null && value.isNotEmpty;
+    } catch (_) {
+      geminiUnavailable = true;
+    }
+    if (mounted) {
+      setState(() {
+        _configured = deepSeekConfigured;
+        _keyUnavailable = deepSeekUnavailable;
+        _geminiConfigured = geminiConfigured;
+        _geminiKeyUnavailable = geminiUnavailable;
+      });
     }
   }
 
@@ -242,86 +260,222 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  String _currentModelSummary(BuildContext context) {
+  String _currentDefaultModelSummary(BuildContext context) {
     final settings = host.settings;
-    final activeId = settings.activeChatModelId;
     final downloaded = host.localModels.downloadedModelIds;
-    final localSpec = LlmModelRegistry.byId(activeId);
-    if (localSpec != null &&
-        localSpec.isLocal &&
-        downloaded.contains(activeId)) {
-      return localSpec.displayName;
+    final spec = LlmModelRegistry.byId(settings.defaultAiModelId);
+    if (spec != null &&
+        (!spec.isLocal || downloaded.contains(spec.id))) {
+      return LlmModelRegistry.displayLabelFor(
+        spec.id,
+        cloudModelName: settings.aiModel,
+      );
     }
-    return 'DeepSeek · ${settings.aiModel}';
+    return LlmModelRegistry.geminiHelium.displayName;
   }
 
-  Future<void> _chooseDefaultModel() async {
+  String _currentDefaultThinkingSummary(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final settings = host.settings;
+    final spec = LlmModelRegistry.byId(settings.defaultAiModelId);
+    if (spec == null || !spec.supportsThinking) {
+      return zh ? '非思考模式（本地 Qwen）' : 'Non-thinking (Local Qwen)';
+    }
+    final level = settings.effectiveDefaultAiThinkingLevel;
+    return level?.label(zh: zh) ?? (zh ? '最低' : 'Minimal');
+  }
+
+  Future<void> _chooseDefaultModel(BuildContext anchorContext) async {
     final settings = host.settings;
     final downloaded = host.localModels.downloadedModelIds;
-    final currentCloud =
-        !LlmModelRegistry.isLocalId(settings.activeChatModelId) ||
-        !downloaded.contains(settings.activeChatModelId);
+    final options = LlmModelRegistry.selectableForSettings(
+      downloadedLocalIds: downloaded,
+      cloudModelName: settings.aiModel,
+    );
+    final currentId = settings.defaultAiModelId;
 
-    final actions = <RecordingAction<String>>[
-      RecordingAction(
-        'cloud:deepseek-flash',
-        Icons.cloud_outlined,
-        'DeepSeek · deepseek-flash',
-        description: currentCloud && settings.aiModel == 'deepseek-flash'
-            ? uiLabel(context, '当前使用')
-            : uiLabel(context, '云端极速响应'),
-      ),
-      RecordingAction(
-        'cloud:deepseek-v4-pro',
-        Icons.auto_awesome_outlined,
-        'DeepSeek · deepseek-v4-pro',
-        description: currentCloud && settings.aiModel == 'deepseek-v4-pro'
-            ? uiLabel(context, '当前使用')
-            : uiLabel(context, '云端深度推理'),
-      ),
-      for (final spec in LlmModelRegistry.localModels)
-        if (downloaded.contains(spec.id))
-          RecordingAction(
-            'local:${spec.id}',
-            Icons.memory_rounded,
-            spec.displayName,
-            description: settings.activeChatModelId == spec.id
-                ? uiLabel(context, '当前使用')
-                : spec.shortBadge,
+    final picked = await showLiquidGlassPopoverMenu<ResolvedLlmModel>(
+      anchorContext: anchorContext,
+      menuKey: const ValueKey('settings-default-model-menu'),
+      minWidth: 210,
+      maxWidth: 270,
+      items: [
+        for (final option in options)
+          FloatingGlassMenuItem<ResolvedLlmModel>(
+            value: option,
+            itemKey: ValueKey('settings-model-option-${option.id}'),
+            label: option.label,
+            selected: option.id == currentId,
+            leading: AiBrandIcon(brand: option.brand, size: 17),
           ),
-    ];
-
-    final picked = await showRecordingActions<String>(
-      context,
-      title: '默认模型',
-      subtitle: '本地离线模型可在底部“开发者选项与说明”中按需下载',
-      localizeTitle: true,
-      localizeSubtitle: true,
-      actions: actions,
+      ],
     );
     if (picked == null || !mounted) return;
 
-    final prevChat = settings.activeChatModelId;
-    final prevModel = settings.aiModel;
+    final prevModelId = settings.defaultAiModelId;
+    final prevThinking = settings.defaultAiThinkingLevel;
+    final prevExplicit = settings.defaultAiModelExplicit;
     await _run(() async {
       try {
-        if (picked.startsWith('cloud:')) {
-          settings.activeChatModelId = deepseekCloudModelId;
-          settings.aiModel = picked.substring('cloud:'.length);
-          await _persist();
-          unawaited(host.llmRouter.onModelSelected(deepseekCloudModelId));
-        } else if (picked.startsWith('local:')) {
-          final localId = picked.substring('local:'.length);
-          settings.activeChatModelId = localId;
-          await _persist();
-          unawaited(host.llmRouter.onModelSelected(localId));
-        }
+        settings.defaultAiModelId = picked.id;
+        settings.defaultAiModelExplicit = true;
+        final nextLevel = LlmModelRegistry.clampThinkingLevel(
+          picked.id,
+          AiThinkingLevel.parse(settings.defaultAiThinkingLevel),
+        );
+        settings.defaultAiThinkingLevel = nextLevel?.wireValue ?? '';
+        await _persist();
         if (mounted) setState(() {});
       } catch (_) {
-        settings.activeChatModelId = prevChat;
-        settings.aiModel = prevModel;
+        settings.defaultAiModelId = prevModelId;
+        settings.defaultAiThinkingLevel = prevThinking;
+        settings.defaultAiModelExplicit = prevExplicit;
         rethrow;
       }
+    });
+  }
+
+  Future<void> _chooseDefaultThinkingLevel(BuildContext anchorContext) async {
+    final settings = host.settings;
+    final levels = LlmModelRegistry.supportedThinkingLevelsFor(
+      settings.defaultAiModelId,
+    );
+    if (levels.isEmpty) return;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final current = settings.effectiveDefaultAiThinkingLevel ?? levels.first;
+
+    final picked = await showLiquidGlassPopoverMenu<AiThinkingLevel>(
+      anchorContext: anchorContext,
+      menuKey: const ValueKey('settings-default-thinking-menu'),
+      minWidth: 156,
+      maxWidth: 210,
+      items: [
+        for (final level in levels)
+          FloatingGlassMenuItem<AiThinkingLevel>(
+            value: level,
+            itemKey: ValueKey('settings-thinking-option-${level.wireValue}'),
+            label: level.label(zh: zh),
+            selected: level == current,
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+
+    final prevThinking = settings.defaultAiThinkingLevel;
+    await _run(() async {
+      try {
+        settings.defaultAiThinkingLevel = picked.wireValue;
+        await _persist();
+        if (mounted) setState(() {});
+      } catch (_) {
+        settings.defaultAiThinkingLevel = prevThinking;
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> _openGeminiApiKeyDialog() async {
+    var entered = '';
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Row(
+          children: [
+            AiBrandIcon(brand: AiBrand.gemini, size: 20),
+            SizedBox(width: 9),
+            Expanded(child: UiText('Gemini API Key')),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                key: const ValueKey('settings-gemini-api-key-input'),
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (value) => entered = value,
+                decoration: InputDecoration(
+                  labelText: uiLabel(dialog, 'Gemini API Key'),
+                  hintText: uiLabel(
+                    dialog,
+                    _geminiConfigured ? '留空保留已有密钥' : '仅在此输入密钥',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              UiText(
+                '密钥仅保存在本机安全存储，禁止同步、备份与写入日志。',
+                style: Theme.of(dialog).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (_geminiConfigured || _geminiKeyUnavailable)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 'clear'),
+              child: const UiText('清除密钥'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const UiText('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'save'),
+            child: const UiText('保存密钥'),
+          ),
+        ],
+      ),
+    );
+    entered = entered.trim();
+    if (action == null || !mounted) return;
+    if (action == 'clear') {
+      await _clearGeminiKey();
+      return;
+    }
+    if (entered.isEmpty) {
+      _toast('留空会保留已有密钥');
+      return;
+    }
+    await _run(() async {
+      await host.secrets.writeGeminiKey(entered);
+      await _readKeyStatus();
+      _toast('密钥已安全保存');
+    });
+  }
+
+  Future<void> _clearGeminiKey() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const UiText('清除 Gemini API Key？'),
+        content: const UiText('之后使用 Gemini 需要重新配置密钥，现有记录和对话不会删除。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const UiText('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const UiText('清除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _run(() async {
+      await host.secrets.writeGeminiKey(null);
+      if (mounted) {
+        setState(() {
+          _geminiConfigured = false;
+          _geminiKeyUnavailable = false;
+        });
+      }
+      _toast('已清除密钥');
     });
   }
 
@@ -330,7 +484,13 @@ class _SettingsPageState extends State<SettingsPage> {
     final action = await showDialog<String>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const UiText('DeepSeek API Key'),
+        title: const Row(
+          children: [
+            AiBrandIcon(brand: AiBrand.deepseek, size: 20),
+            SizedBox(width: 9),
+            Expanded(child: UiText('DeepSeek API Key')),
+          ],
+        ),
         content: SizedBox(
           width: 420,
           child: Column(
@@ -353,7 +513,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const SizedBox(height: 10),
               UiText(
-                '密钥使用系统安全存储，不写入记录、备份和日志。',
+                '密钥仅保存在本机安全存储，禁止同步、备份与写入日志。',
                 style: Theme.of(dialog).textTheme.bodySmall,
               ),
             ],
@@ -907,32 +1067,119 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _customLeadingTile({
+    required Widget leading,
+    required String title,
+    required String subtitle,
+    required VoidCallback? onTap,
+    Key? tileKey,
+    bool rawSubtitle = false,
+    Widget? trailing,
+  }) => ListTile(
+    key: tileKey,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+    leading: leading,
+    title: UiText(title),
+    subtitle: rawSubtitle
+        ? Text(subtitle, style: Theme.of(context).textTheme.bodySmall)
+        : UiText(subtitle, style: Theme.of(context).textTheme.bodySmall),
+    trailing:
+        trailing ??
+        Icon(
+          Icons.chevron_right_rounded,
+          size: 20,
+          color: onTap == null ? Theme.of(context).disabledColor : null,
+        ),
+    onTap: _busy ? null : onTap,
+  );
+
   Widget _aiSection() {
+    final settings = host.settings;
+    final defaultSupportsThinking = LlmModelRegistry.supportsThinkingFor(
+      settings.defaultAiModelId,
+    );
     return SettingsSection(
       title: 'AI',
       children: [
         ListenableBuilder(
           listenable: host.localModels,
-          builder: (context, _) => _tile(
-            Icons.auto_awesome_outlined,
-            '默认模型',
-            _currentModelSummary(context),
-            _chooseDefaultModel,
-            tileKey: const ValueKey('settings-default-model-tile'),
-            rawSubtitle: true,
-          ),
-        ),
-        const SizedBox(height: 4),
-        _tile(
-          Icons.key_outlined,
-          'DeepSeek API Key',
-          _keyUnavailable
-              ? '安全存储暂不可用'
-              : _configured
-              ? '已安全配置'
-              : '尚未配置',
-          _openApiKeyDialog,
-          tileKey: const ValueKey('settings-api-key-tile'),
+          builder: (context, _) {
+            final readyCount = host.localModels.downloadedModelIds.length;
+            final zh = Localizations.localeOf(context).languageCode == 'zh';
+            final localSummary = readyCount == 0
+                ? (zh ? '按需下载 Qwen 离线模型' : 'Download offline Qwen models')
+                : (zh
+                      ? '已下载 $readyCount 个本地模型'
+                      : '$readyCount local model(s) ready');
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Builder(
+                  builder: (tileCtx) => _customLeadingTile(
+                    tileKey: const ValueKey('settings-default-model-tile'),
+                    leading: AiBrandBadge.forModelId(
+                      settings.defaultAiModelId,
+                    ),
+                    title: '默认模型',
+                    subtitle: _currentDefaultModelSummary(tileCtx),
+                    rawSubtitle: true,
+                    onTap: () => unawaited(_chooseDefaultModel(tileCtx)),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Builder(
+                  builder: (tileCtx) => _customLeadingTile(
+                    tileKey: const ValueKey('settings-default-thinking-tile'),
+                    leading: const IconBadge(Icons.psychology_alt_outlined),
+                    title: '默认思考程度',
+                    subtitle: _currentDefaultThinkingSummary(tileCtx),
+                    rawSubtitle: true,
+                    onTap: defaultSupportsThinking
+                        ? () => unawaited(_chooseDefaultThinkingLevel(tileCtx))
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                _customLeadingTile(
+                  tileKey: const ValueKey('settings-gemini-api-key-tile'),
+                  leading: const AiBrandBadge(brand: AiBrand.gemini),
+                  title: 'Gemini API Key',
+                  subtitle: _geminiKeyUnavailable
+                      ? '安全存储暂不可用'
+                      : _geminiConfigured
+                      ? '已安全配置'
+                      : '尚未配置',
+                  onTap: _openGeminiApiKeyDialog,
+                ),
+                const SizedBox(height: 2),
+                _customLeadingTile(
+                  tileKey: const ValueKey('settings-api-key-tile'),
+                  leading: const AiBrandBadge(brand: AiBrand.deepseek),
+                  title: 'DeepSeek API Key',
+                  subtitle: _keyUnavailable
+                      ? '安全存储暂不可用'
+                      : _configured
+                      ? '已安全配置'
+                      : '尚未配置',
+                  onTap: _openApiKeyDialog,
+                ),
+                const SizedBox(height: 2),
+                _customLeadingTile(
+                  tileKey: const ValueKey('settings-local-models-tile'),
+                  leading: const AiBrandBadge(brand: AiBrand.qwen),
+                  title: '本地模型管理',
+                  subtitle: localSummary,
+                  rawSubtitle: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => LocalLlmModelsPage(host: host),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ],
     );

@@ -23,6 +23,7 @@ import 'compact_more_menu.dart';
 import 'package:flutter/services.dart';
 
 import '../docx/ooxml_codec.dart';
+import '../ai/local_llm/llm_model_registry.dart';
 import '../annotations/annotation_rich_content.dart';
 import '../annotations/annotation_store.dart';
 import '../editor/editor_view.dart';
@@ -1588,10 +1589,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           builder: (_) => ScanPage(
             image: image!,
             service: service,
-            vision: scanSupportsVision(
-              widget.host.settings.aiBaseUrl,
-              widget.host.settings.aiModel,
-            ),
+            vision:
+                LlmModelRegistry.isGeminiId(
+                  widget.host.settings.activeChatModelId,
+                ) ||
+                scanSupportsVision(
+                  widget.host.settings.aiBaseUrl,
+                  widget.host.settings.aiModel,
+                ),
           ),
         ),
       );
@@ -2143,10 +2148,13 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       }
       if (action == 'ai' &&
           (!widget.host.settings.aiEnabled ||
-              !scanSupportsVision(
-                widget.host.settings.aiBaseUrl,
-                widget.host.settings.aiModel,
-              ))) {
+              (!LlmModelRegistry.isGeminiId(
+                    widget.host.settings.activeChatModelId,
+                  ) &&
+                  !scanSupportsVision(
+                    widget.host.settings.aiBaseUrl,
+                    widget.host.settings.aiModel,
+                  )))) {
         _toast(
           'This model does not declare image support. Return to Scan and use Extract Text.',
           localize: true,
@@ -2196,35 +2204,35 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     Uint8List bytes,
   ) async {
     final settings = widget.host.settings;
-    var apiKey = '';
-    if (settings.aiEnabled) {
-      try {
-        apiKey = (await widget.host.secrets.read() ?? '').trim();
-      } catch (_) {
-        apiKey = '';
-      }
-    }
+    final quick = settings.aiEnabled
+        ? await widget.host.resolveQuickAiRequest()
+        : null;
     if (!mounted) return;
-    final hasApiKey = apiKey.isNotEmpty;
+    final quickModel = quick?.target.model;
+    final quickReady = quick?.target.ready ?? false;
     final visionProfile = settings.aiProfile('vision');
-    final visionBaseUrl = visionProfile.baseUrl.trim().isNotEmpty
+    final useCustomVisionProfile = !visionProfile.inherited;
+    final visionBaseUrl = useCustomVisionProfile
         ? visionProfile.baseUrl.trim()
-        : settings.aiBaseUrl.trim();
-    final visionModel = visionProfile.model.trim().isNotEmpty
+        : (quick?.baseUrl ?? settings.aiBaseUrl.trim());
+    final visionModel = useCustomVisionProfile
         ? visionProfile.model.trim()
-        : settings.aiModel.trim();
+        : (quickModel?.effectiveApiModel ?? settings.aiModel.trim());
+    final visionApiKey = useCustomVisionProfile
+        ? (quick?.deepSeekApiKey ?? '')
+        : (quick?.apiKey ?? '');
+    final visionProviderModelId = useCustomVisionProfile
+        ? ''
+        : (quickModel?.id ?? '');
     final canUseVisionAi =
         settings.aiEnabled &&
-        hasApiKey &&
-        supportsVisionRecognitionModel(visionBaseUrl, visionModel);
-    final activeTextModel = settings.aiEnabled
-        ? widget.host.llmRouter.resolveActive(
-            preferredId: settings.activeChatModelId,
-            hasCloudApiKey: hasApiKey,
-            cloudModelName: settings.aiModel,
-          )
-        : null;
-    final canUseTextAiPolish = activeTextModel != null;
+        visionApiKey.isNotEmpty &&
+        (useCustomVisionProfile
+            ? supportsVisionRecognitionModel(visionBaseUrl, visionModel)
+            : (quickModel?.spec.supportsVision == true ||
+                  supportsVisionRecognitionModel(visionBaseUrl, visionModel)));
+    final canUseTextAiPolish =
+        settings.aiEnabled && quickReady && quickModel != null;
 
     final result = await showDesktopSpringDialog<ImageRecognizeDialogResult>(
       context: context,
@@ -2234,14 +2242,19 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         imageTitle: source.split('/').last,
         recognizer: NoteImageRecognizer(llmRouter: widget.host.llmRouter),
         canUseVisionAi: canUseVisionAi,
+        visionProviderModelId: visionProviderModelId,
         visionBaseUrl: visionBaseUrl,
-        visionApiKey: apiKey,
+        visionApiKey: visionApiKey,
         visionModel: visionModel,
+        visionThinkingLevel: quick?.target.thinkingLevel,
         canUseTextAiPolish: canUseTextAiPolish,
-        polishProviderModelId: activeTextModel?.id ?? '',
+        polishProviderModelId: quickModel?.id ?? '',
         polishCloudBaseUrl: settings.aiBaseUrl,
-        polishCloudApiKey: apiKey,
+        polishCloudApiKey: quick?.deepSeekApiKey ?? '',
         polishCloudModelName: settings.aiModel,
+        polishGeminiBaseUrl: geminiOfficialBaseUrl,
+        polishGeminiApiKey: quick?.geminiApiKey ?? '',
+        polishThinkingLevel: quick?.target.thinkingLevel,
       ),
     );
     if (!mounted || result == null) return;
@@ -3146,19 +3159,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       await _dismissSelectionOverlayForDialog(hideKeyboard: true);
       if (!mounted) return;
 
-      var apiKey = '';
-      try {
-        apiKey = (await widget.host.secrets.read()) ?? '';
-      } catch (_) {
-        if (mounted) {
-          _toast(
-            chinese
-                ? '无法读取本地密钥，请在设置中重新保存 API Key'
-                : 'Unable to read saved API key. Please re-enter it in Settings.',
-          );
-        }
-        return;
-      }
+      final quick = await widget.host.resolveQuickAiRequest();
       if (!mounted) return;
       final canAnnotate = _canAnnotate;
       final canReplace = !_protected;
@@ -3167,9 +3168,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         context: context,
         sourceText: selected,
         surroundingContext: surrounding.isEmpty ? null : surrounding,
-        baseUrl: widget.host.settings.aiBaseUrl,
-        apiKey: apiKey,
-        model: widget.host.settings.aiModel,
+        baseUrl: quick.baseUrl,
+        apiKey: quick.apiKey,
+        model: quick.target.model.effectiveApiModel.isNotEmpty
+            ? quick.target.model.effectiveApiModel
+            : widget.host.settings.aiModel,
+        providerModelId: quick.target.model.id,
+        thinkingLevel: quick.target.thinkingLevel,
+        llmRouter: widget.host.llmRouter,
         onSaveAsAnnotation: canAnnotate
             ? (translated) async {
                 final clean = translated.trim();

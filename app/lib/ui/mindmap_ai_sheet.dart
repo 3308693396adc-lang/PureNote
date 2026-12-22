@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ai/deepseek_client.dart';
+import '../ai/local_llm/llm_model_registry.dart';
 import '../l10n/app_text.dart';
 import '../l10n/ui_text.dart';
 import '../mindmap/mindmap_ai_codec.dart';
@@ -216,21 +217,29 @@ class _MindMapAiWorkshopContentState extends State<_MindMapAiWorkshopContent> {
   Future<void> _runAiReview() async {
     if (_runningAi) return;
     final chinese = Localizations.localeOf(context).languageCode == 'zh';
-    String? apiKey;
-    try {
-      apiKey = await widget.host.secrets.read();
-    } catch (_) {}
+    final quick = await widget.host.resolveQuickAiRequest();
     if (!mounted) return;
-    if (apiKey == null || apiKey.trim().isEmpty) {
+    if (!quick.target.ready) {
+      final missingGemini =
+          quick.target.missingKeyProvider == LlmProviderKind.cloudGemini;
       setState(() {
         _aiError = chinese
-            ? '尚未配置 AI API Key。请先前往设置填写，或点击上方「导出给外部 AI」使用任意外部大模型后再导回。'
-            : 'No AI API key configured yet. Configure it in Settings or use "Export for AI" tab.';
+            ? (missingGemini
+                  ? '尚未配置 Gemini API Key。请先前往「设置 → AI」填写，或点击上方「导出给外部 AI」。'
+                  : '尚未配置 AI API Key。请先前往「设置 → AI」填写，或点击上方「导出给外部 AI」。')
+            : (missingGemini
+                  ? 'No Gemini API key configured yet. Configure it in Settings → AI or use "Export to AI".'
+                  : 'No AI API key configured yet. Configure it in Settings → AI or use "Export to AI".');
       });
       return;
     }
 
-    final profile = widget.host.settings.aiProfile('chat');
+    final resolvedModel = quick.target.model;
+    final apiKey = quick.apiKey;
+    final baseUrl = quick.baseUrl;
+    final modelName = resolvedModel.effectiveApiModel.isNotEmpty
+        ? resolvedModel.effectiveApiModel
+        : widget.host.settings.aiModel;
     final prompt = buildExternalAiReviewPrompt(
       widget.document,
       customFocus: _focusCtrl.text,
@@ -239,7 +248,10 @@ class _MindMapAiWorkshopContentState extends State<_MindMapAiWorkshopContent> {
 
     _cancelToken?.cancel();
     _client?.close();
-    final client = DeepSeekClient();
+    final client = widget.host.llmRouter.createClientFor(
+      resolvedModel.id,
+      thinkingLevel: quick.target.thinkingLevel,
+    );
     final token = AiCancelToken();
 
     setState(() {
@@ -254,9 +266,9 @@ class _MindMapAiWorkshopContentState extends State<_MindMapAiWorkshopContent> {
     try {
       final buf = StringBuffer();
       await client.stream(
-        baseUrl: profile.baseUrl,
-        apiKey: apiKey.trim(),
-        model: profile.model,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        model: modelName,
         cancelToken: token,
         systemPrompt: chinese
             ? '你是精通 MarginNote 知识结构的学习导师。请保持回答精准、实用、可导回。'

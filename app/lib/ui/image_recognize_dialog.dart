@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ai/deepseek_client.dart';
+import '../ai/local_llm/llm_model_registry.dart';
 import '../l10n/app_text.dart';
 import '../l10n/ui_text.dart';
 import '../scan/note_image_recognizer.dart';
@@ -32,14 +33,19 @@ class ImageRecognizeDialog extends StatefulWidget {
     this.imageTitle = '',
     this.recognizer,
     this.canUseVisionAi = false,
+    this.visionProviderModelId = '',
     this.visionBaseUrl = '',
     this.visionApiKey = '',
     this.visionModel = '',
+    this.visionThinkingLevel,
     this.canUseTextAiPolish = false,
     this.polishProviderModelId = '',
     this.polishCloudBaseUrl = '',
     this.polishCloudApiKey = '',
     this.polishCloudModelName = '',
+    this.polishGeminiBaseUrl = geminiOfficialBaseUrl,
+    this.polishGeminiApiKey = '',
+    this.polishThinkingLevel,
     this.autoStart = true,
   });
 
@@ -47,14 +53,19 @@ class ImageRecognizeDialog extends StatefulWidget {
   final String imageTitle;
   final NoteImageRecognizer? recognizer;
   final bool canUseVisionAi;
+  final String visionProviderModelId;
   final String visionBaseUrl;
   final String visionApiKey;
   final String visionModel;
+  final AiThinkingLevel? visionThinkingLevel;
   final bool canUseTextAiPolish;
   final String polishProviderModelId;
   final String polishCloudBaseUrl;
   final String polishCloudApiKey;
   final String polishCloudModelName;
+  final String polishGeminiBaseUrl;
+  final String polishGeminiApiKey;
+  final AiThinkingLevel? polishThinkingLevel;
   final bool autoStart;
 
   @override
@@ -168,6 +179,10 @@ class _ImageRecognizeDialogState extends State<ImageRecognizeDialog> {
         baseUrl: widget.visionBaseUrl,
         apiKey: widget.visionApiKey,
         model: widget.visionModel,
+        providerModelId: widget.visionProviderModelId.isEmpty
+            ? null
+            : widget.visionProviderModelId,
+        thinkingLevel: widget.visionThinkingLevel,
         cancelToken: token,
         onProgress: (partial) {
           if (!mounted || token.isCancelled) return;
@@ -219,6 +234,11 @@ class _ImageRecognizeDialogState extends State<ImageRecognizeDialog> {
         cloudBaseUrl: widget.polishCloudBaseUrl,
         cloudApiKey: widget.polishCloudApiKey,
         cloudModelName: widget.polishCloudModelName,
+        geminiBaseUrl: widget.polishGeminiBaseUrl,
+        geminiApiKey: widget.polishGeminiApiKey.isEmpty
+            ? null
+            : widget.polishGeminiApiKey,
+        thinkingLevel: widget.polishThinkingLevel,
         cancelToken: token,
         onProgress: (partial) {
           if (!mounted || token.isCancelled) return;
@@ -238,8 +258,11 @@ class _ImageRecognizeDialogState extends State<ImageRecognizeDialog> {
       // User cancelled; keep current draft.
     } catch (error) {
       if (!mounted) return;
+      final activeKey = widget.polishGeminiApiKey.isNotEmpty
+          ? widget.polishGeminiApiKey
+          : widget.polishCloudApiKey;
       setState(() {
-        _error = publicAiFailure(error, apiKey: widget.polishCloudApiKey);
+        _error = publicAiFailure(error, apiKey: activeKey);
       });
     } finally {
       if (identical(_cancelToken, token)) _cancelToken = null;

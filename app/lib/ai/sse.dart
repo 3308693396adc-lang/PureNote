@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'ai_usage.dart';
+import 'local_llm/llm_model_registry.dart';
 
 class SseEvent {
   const SseEvent(this.data);
@@ -31,11 +32,13 @@ class AiToolCall {
     required this.id,
     required this.name,
     required this.arguments,
+    this.thoughtSignature,
   });
 
   final String id;
   final String name;
   final String arguments;
+  final String? thoughtSignature;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -50,6 +53,9 @@ class AiToolCall {
       id: '${json['id'] ?? ''}',
       name: '${fnMap['name'] ?? json['name'] ?? ''}',
       arguments: '${fnMap['arguments'] ?? json['arguments'] ?? '{}'}',
+      thoughtSignature: json['thoughtSignature'] is String
+          ? json['thoughtSignature'] as String
+          : null,
     );
   }
 }
@@ -60,18 +66,21 @@ class ToolCallDelta {
     this.id,
     this.name,
     this.argumentsDelta = '',
+    this.thoughtSignature,
   });
 
   final int index;
   final String? id;
   final String? name;
   final String argumentsDelta;
+  final String? thoughtSignature;
 }
 
 class ToolCallAccumulator {
   final _ids = <int, String>{};
   final _names = <int, StringBuffer>{};
   final _args = <int, StringBuffer>{};
+  final _signatures = <int, String>{};
 
   bool get isNotEmpty => _names.isNotEmpty || _ids.isNotEmpty;
 
@@ -85,6 +94,9 @@ class ToolCallAccumulator {
       }
       if (d.argumentsDelta.isNotEmpty) {
         (_args[d.index] ??= StringBuffer()).write(d.argumentsDelta);
+      }
+      if (d.thoughtSignature != null && d.thoughtSignature!.isNotEmpty) {
+        _signatures[d.index] = d.thoughtSignature!;
       }
     }
   }
@@ -103,6 +115,7 @@ class ToolCallAccumulator {
           id: (id != null && id.isNotEmpty) ? id : 'call_$index',
           name: name,
           arguments: rawArgs.isEmpty ? '{}' : rawArgs,
+          thoughtSignature: _signatures[index],
         ),
       );
     }
@@ -119,6 +132,7 @@ class ChatDelta {
     this.usage,
     this.toolCalls = const [],
     this.finishReason,
+    this.thoughtSignature,
   });
 
   final String content;
@@ -128,6 +142,7 @@ class ChatDelta {
   final Map<String, dynamic>? usage;
   final List<ToolCallDelta> toolCalls;
   final String? finishReason;
+  final String? thoughtSignature;
 }
 
 ChatDelta parseDelta(String data) {
@@ -194,13 +209,24 @@ Map<String, dynamic> buildChatBody({
   required List<Map<String, dynamic>> messages,
   bool stream = true,
   List<Map<String, dynamic>>? tools,
+  AiThinkingLevel? thinkingLevel,
 }) {
+  final effective = thinkingLevel == null
+      ? AiThinkingLevel.none
+      : (LlmModelRegistry.clampThinkingLevel(
+              deepseekCloudModelId,
+              thinkingLevel,
+            ) ??
+            AiThinkingLevel.none);
+  final thinkingEnabled = effective.deepSeekThinkingEnabled;
+  final effort = effective.deepSeekEffort;
   return {
     'model': model,
     'messages': messages,
     'stream': stream,
     if (stream) 'stream_options': {'include_usage': true},
-    'thinking': {'type': 'disabled'},
+    'thinking': {'type': thinkingEnabled ? 'enabled' : 'disabled'},
+    if (thinkingEnabled && effort != null) 'reasoning_effort': effort,
     if (tools != null && tools.isNotEmpty) ...{
       'tools': tools,
       'tool_choice': 'auto',
@@ -212,7 +238,9 @@ String redactAiError(String message, {String? apiKey}) {
   if (apiKey != null && apiKey.isNotEmpty) {
     message = message.replaceAll(apiKey, '***');
   }
-  return message.replaceAll(RegExp(r'sk-[A-Za-z0-9_\-]+'), 'sk-***');
+  return message
+      .replaceAll(RegExp(r'sk-[A-Za-z0-9_\-]+'), 'sk-***')
+      .replaceAll(RegExp(r'AIza[0-9A-Za-z_\-]{12,}'), 'AIza***');
 }
 
 String publicAiError(int status, String body, {String? apiKey}) {

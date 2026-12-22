@@ -98,11 +98,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('1) Model registry & undownloaded quick-switch filtering', () {
-    test('contains strictly DeepSeek + Qwen3-0.6B + Qwen3-4B (no Gemma, no slots)', () {
+    test('contains strictly Gemini (Helium/Neon/Carbon) + DeepSeek + Qwen3-0.6B + Qwen3-4B (no Gemma, no slots)', () {
       expect(LlmModelRegistry.all.map((m) => m.id).toList(), [
+        geminiHeliumModelId,
+        geminiNeonModelId,
+        geminiCarbonModelId,
         deepseekCloudModelId,
         qwen306bLocalModelId,
         qwen34bLocalModelId,
+      ]);
+      expect(LlmModelRegistry.geminiModels.map((m) => m.apiModelId).toList(), [
+        geminiHeliumApiModel,
+        geminiNeonApiModel,
+        geminiCarbonApiModel,
       ]);
       expect(LlmModelRegistry.localModels.length, 2);
 
