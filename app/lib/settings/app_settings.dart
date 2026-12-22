@@ -74,6 +74,9 @@ class AppSettings {
     this.pureCloudSyncRoot = '/gdrive/Pure Series/PureNote',
     this.booksViewMode = 'grid',
     this.librarySortMode = 'manual',
+    this.autoCheckUpdates = true,
+    this.skippedUpdateVersion = '',
+    this.lastUpdateCheckMs = 0,
     Map<String, WallpaperPref>? wallpapers,
     Map<String, Map<String, String>>? aiProfiles,
   }) : aiProfiles = aiProfiles ?? {},
@@ -143,6 +146,9 @@ class AppSettings {
   String pureCloudSyncRoot;
   String booksViewMode;
   String librarySortMode;
+  bool autoCheckUpdates;
+  String skippedUpdateVersion;
+  int lastUpdateCheckMs;
   Map<String, WallpaperPref> wallpapers;
 
   WallpaperPref wallpaper(String slot) =>
@@ -393,6 +399,11 @@ class AppSettings {
       validLibrarySortModes,
       'manual',
     ),
+    autoCheckUpdates: _boolValue(json['autoCheckUpdates'], true),
+    skippedUpdateVersion: _trimmedString(json['skippedUpdateVersion']),
+    lastUpdateCheckMs: json['lastUpdateCheckMs'] is int
+        ? json['lastUpdateCheckMs'] as int
+        : 0,
     wallpapers: _wallpapers(json['wallpapers']),
     aiProfiles: _profiles(json['aiProfiles']),
   ).._original = Map.of(json);
@@ -493,6 +504,9 @@ class AppSettings {
       validLibrarySortModes,
       'manual',
     ),
+    'autoCheckUpdates': autoCheckUpdates,
+    'skippedUpdateVersion': skippedUpdateVersion.trim(),
+    'lastUpdateCheckMs': lastUpdateCheckMs,
     'wallpapers': {
       for (final entry in wallpapers.entries) entry.key: entry.value.toJson(),
     },

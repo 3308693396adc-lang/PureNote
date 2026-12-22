@@ -27,8 +27,9 @@ vm.runInContext(
 
 const api = window.recordingEditor
 const view = window.document.querySelector('.tiptap').editor.view
+const TextSel = view.state.selection.constructor
 const select = (a, b = a) =>
-  view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.create(view.state.doc, a, b)))
+  view.dispatch(view.state.tr.setSelection(TextSel.create(view.state.doc, a, b)))
 
 // 1. DOCX sidecar annotation hydration with prefix/suffix disambiguation & zero update emission
 api.setAnnotationsEnabled(true)
@@ -127,7 +128,7 @@ assert.equal(ctxEv.defaultPrevented, true, 'Editor contextmenu should suppress d
 const menuEl = window.document.getElementById('recording-context-menu')
 assert.ok(menuEl && !menuEl.hidden, 'Custom context menu should be visible')
 const menuActions = Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action)
-assert.deepEqual(menuActions, ['annotate', 'translate', 'cut', 'copy', 'paste', 'select-all'])
+assert.deepEqual(menuActions, ['annotate', 'translate', 'text-color', 'highlight', 'cut', 'copy', 'paste', 'select-all'])
 
 // Click 'annotate' emits comment-add-request with preserved selection
 messages.length = 0
@@ -184,6 +185,36 @@ assert.ok(api.getHtml().includes('<table'), 'insertClipboardText should convert 
 hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 40, clientY: 40, bubbles: true, cancelable: true }))
 menuEl.querySelector('[data-action="select-all"]').click()
 assert.equal(view.state.selection.empty, false)
+
+// Desktop selection bubble color & highlight buttons emit mark-color-request / mark-highlight-request
+api.setHtml('<p>Type of randomisation; blocking and block size)</p>')
+select(1, 12)
+messages.length = 0
+window.document.getElementById('recording-bubble-color').click()
+assert.ok(messages.some(m => m.type === 'mark-color-request'), 'Expected bubble Color button to emit mark-color-request')
+select(1, 12)
+messages.length = 0
+window.document.getElementById('recording-bubble-highlight').click()
+assert.ok(messages.some(m => m.type === 'mark-highlight-request'), 'Expected bubble Highlight button to emit mark-highlight-request')
+
+// Touch / mobile / Android MUST NOT intercept contextmenu (so native selection handles work freely with zero Ctrl+ hints)
+api.setContextMenuEnabled(false)
+api.hideContextMenu()
+select(1, 12)
+const mobileCtxEv = new window.MouseEvent('contextmenu', { clientX: 80, clientY: 120, bubbles: true, cancelable: true })
+hostEl.dispatchEvent(mobileCtxEv)
+assert.equal(mobileCtxEv.defaultPrevented, false, 'Mobile/Android contextmenu must NOT be prevented')
+assert.equal(menuEl.hidden, true, 'Desktop context menu must stay hidden on mobile/Android')
+api.setContextMenuEnabled(true)
+
+// Coarse pointer media query also suppresses desktop contextmenu
+const origMatchMedia = window.matchMedia
+window.matchMedia = (q) => ({ matches: q.includes('coarse'), media: q })
+const coarseCtxEv = new window.MouseEvent('contextmenu', { clientX: 80, clientY: 120, bubbles: true, cancelable: true })
+hostEl.dispatchEvent(coarseCtxEv)
+assert.equal(coarseCtxEv.defaultPrevented, false, 'Coarse-pointer contextmenu must NOT be prevented')
+assert.equal(menuEl.hidden, true, 'Desktop context menu must stay hidden on coarse pointer devices')
+window.matchMedia = origMatchMedia
 
 // Right-clicking an image must NOT open the text context menu
 api.setHtml('<p>Before</p><img src="http://127.0.0.1/img.png" data-vault-src="images/a.png" alt="a">')

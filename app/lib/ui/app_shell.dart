@@ -1,8 +1,12 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../model/library_item.dart';
+import '../services/app_update_service.dart';
 import '../state/app_host.dart';
 import '../state/library_controller.dart';
 import '../theme/app_theme.dart';
@@ -36,6 +40,7 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
   var _index = 0;
   var _assistantMounted = false;
   var _searchDialogOpen = false;
+  Timer? _updateCheckTimer;
 
   @override
   void initState() {
@@ -45,10 +50,38 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
       value: 1.0,
     );
     _pageFadeAnimation = _ClampedPageFadeAnimation(_pageTransitionController);
+    if (kReleaseMode && AppUpdateService.shouldAutoCheck(widget.host.settings)) {
+      _updateCheckTimer = Timer(const Duration(seconds: 3), () {
+        unawaited(_runSilentUpdateCheck());
+      });
+    }
+  }
+
+  Future<void> _runSilentUpdateCheck() async {
+    final settings = widget.host.settings;
+    if (!mounted || !AppUpdateService.shouldAutoCheck(settings)) return;
+    settings.lastUpdateCheckMs = DateTime.now().millisecondsSinceEpoch;
+    try {
+      await settings.save();
+    } catch (_) {}
+    try {
+      final info = await AppUpdateService().checkLatest();
+      if (!mounted || info == null) return;
+      if (settings.skippedUpdateVersion == info.version) return;
+      await showAppUpdateDialog(
+        context,
+        info: info,
+        settings: settings,
+        onSettingsChanged: widget.host.onSettingsChanged,
+      );
+    } catch (_) {
+      // Silent automatic checks never interrupt users on network failures.
+    }
   }
 
   @override
   void dispose() {
+    _updateCheckTimer?.cancel();
     _pageTransitionController.dispose();
     super.dispose();
   }

@@ -14,6 +14,7 @@ import '../cloud/purenote_mirror_models.dart';
 import '../l10n/ui_text.dart';
 import '../projects/project_models.dart';
 import '../projects/project_store.dart';
+import '../services/app_update_service.dart';
 import '../settings/app_settings.dart';
 import '../settings/wallpaper_pref.dart';
 import '../state/app_host.dart';
@@ -1709,6 +1710,67 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                       children: [
                         _tokenDiagnosticsCard(),
                         const SizedBox(height: 6),
+                        _tile(
+                          Icons.system_update_alt_rounded,
+                          '检查更新',
+                          '当前版本 ${RecordingStyle.version}（${RecordingStyle.build}）· 检查 GitHub 新版本并查看改动',
+                          () async {
+                            final zh = Localizations.localeOf(context).languageCode == 'zh';
+                            final messenger = ScaffoldMessenger.of(context);
+                            try {
+                              host.settings.lastUpdateCheckMs =
+                                  DateTime.now().millisecondsSinceEpoch;
+                              await host.settings.save();
+                              final info = await AppUpdateService().checkLatest();
+                              if (!mounted) return;
+                              if (info == null) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      zh
+                                          ? '当前已是最新版本（${RecordingStyle.version}）'
+                                          : 'You are on the latest version (${RecordingStyle.version})',
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
+                              await showAppUpdateDialog(
+                                this.context,
+                                info: info,
+                                settings: host.settings,
+                                onSettingsChanged: host.onSettingsChanged,
+                              );
+                            } catch (_) {
+                              if (!mounted) return;
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    zh
+                                        ? '暂时无法连接 GitHub 检查更新，请稍后重试'
+                                        : 'Unable to check GitHub releases right now.',
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                        ),
+                        SwitchListTile.adaptive(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 2,
+                          ),
+                          secondary: const Icon(Icons.notifications_none_rounded, size: 20),
+                          title: const UiText('启动时自动检查更新'),
+                          subtitle: const UiText('每天最多静默查询一次 GitHub 正式版本，不自动下载'),
+                          value: host.settings.autoCheckUpdates,
+                          onChanged: (val) async {
+                            host.settings.autoCheckUpdates = val;
+                            await host.settings.save();
+                            await host.onSettingsChanged();
+                            if (mounted) setState(() {});
+                          },
+                        ),
                         _tile(
                           Icons.info_outline_rounded,
                           '关于应用',

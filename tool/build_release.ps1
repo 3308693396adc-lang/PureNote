@@ -213,14 +213,17 @@ if ($proxyUrl) {
     } catch {}
 }
 
-# Default to keeping the existing pubspec versionName so manual version bumping is unnecessary.
+# Default to bumping the patch version (last digit +1, e.g. 1.0.0 -> 1.0.1) on every release.
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $pubspecPath = Join-Path $projectRoot 'app\pubspec.yaml'
-    $verMatch = Select-String -LiteralPath $pubspecPath -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)\+' | Select-Object -First 1
+    $verMatch = Select-String -LiteralPath $pubspecPath -Pattern '^version:\s*([0-9]+)\.([0-9]+)\.([0-9]+)\+' | Select-Object -First 1
     if ($verMatch) {
-        $Version = $verMatch.Matches[0].Groups[1].Value
+        $maj = [int]$verMatch.Matches[0].Groups[1].Value
+        $min = [int]$verMatch.Matches[0].Groups[2].Value
+        $pat = [int]$verMatch.Matches[0].Groups[3].Value + 1
+        $Version = "$maj.$min.$pat"
     } else {
-        $Version = '1.0.0'
+        $Version = '1.0.1'
     }
 }
 

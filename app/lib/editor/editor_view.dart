@@ -250,6 +250,9 @@ class _EditorViewState extends State<EditorView> {
     final placeholder = _language == 'zh-CN' ? '开始记录' : 'Start writing';
     final script =
         'document.documentElement.lang = ${jsonEncode(_language)}; '
+        'if (window.recordingEditor && window.recordingEditor.setContextMenuEnabled) { '
+        'window.recordingEditor.setContextMenuEnabled(${Platform.isWindows || Platform.isLinux || Platform.isMacOS}); '
+        '} '
         'document.querySelectorAll("[data-placeholder]").forEach((node) => '
         'node.setAttribute("data-placeholder", ${jsonEncode(placeholder)}));';
     try {

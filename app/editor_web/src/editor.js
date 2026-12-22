@@ -38,6 +38,7 @@ let editorBlurred = false
 let lastScrollY = 0
 let scrollRaf = null
 let annotationsEnabled = true
+let contextMenuEnabled = true
 let commentPreviews = Object.create(null)
 let pointerSelecting = false
 let bubbleRaf = null
@@ -726,6 +727,17 @@ function isCoarsePointer() {
   }
 }
 
+function isTouchOrMobileContext(event) {
+  if (!contextMenuEnabled) return true
+  if (isCoarsePointer()) return true
+  if (event?.pointerType && event.pointerType !== 'mouse') return true
+  try {
+    const ua = String(navigator?.userAgent || '')
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true
+  } catch {}
+  return false
+}
+
 function hideSelectionBubble() {
   if (bubbleRaf !== null && typeof window.cancelAnimationFrame === 'function') {
     window.cancelAnimationFrame(bubbleRaf)
@@ -886,9 +898,13 @@ function updateSelectionBubble() {
   const dividerEl = document.getElementById('recording-bubble-divider')
   const translateDividerEl = document.getElementById('recording-bubble-translate-divider')
   const translateLabelEl = document.getElementById('recording-bubble-translate-label')
+  const colorLabelEl = document.getElementById('recording-bubble-color-label')
+  const highlightLabelEl = document.getElementById('recording-bubble-highlight-label')
   if (annotateBtnEl) annotateBtnEl.hidden = !annotationsEnabled
   if (labelEl) labelEl.textContent = zh ? '加批注' : 'Annotate'
   if (translateLabelEl) translateLabelEl.textContent = zh ? '翻译' : 'Translate'
+  if (colorLabelEl) colorLabelEl.textContent = zh ? '颜色' : 'Color'
+  if (highlightLabelEl) highlightLabelEl.textContent = zh ? '荧光' : 'Highlight'
   if (translateDividerEl) translateDividerEl.hidden = !annotationsEnabled
   if (annotationsEnabled && info.status === 'existing' && info.exactIds.length > 0) {
     activeBubbleCommentId = info.exactIds[0]
@@ -2274,6 +2290,14 @@ window.recordingEditor = {
     }
     return annotationsEnabled
   },
+  setContextMenuEnabled(enabled) {
+    contextMenuEnabled = Boolean(enabled)
+    if (!contextMenuEnabled) {
+      hideContextMenu()
+      contextMenuBookmark = null
+    }
+    return contextMenuEnabled
+  },
   setCommentPreviews(map) {
     commentPreviews = Object.create(null)
     if (map && typeof map === 'object') {
@@ -3019,6 +3043,10 @@ function isPointInsideSelection(selection, clientX, clientY) {
 }
 
 function handleEditorContextMenu(event) {
+  if (isTouchOrMobileContext(event)) {
+    hideContextMenu()
+    return
+  }
   const target = event.target
   if (target?.closest?.('.recording-image-block, img[data-vault-src], .mini-map, .map-viewer')) {
     return
@@ -3097,6 +3125,18 @@ function handleEditorContextMenu(event) {
       primary: true,
       shortcut: 'Ctrl+Alt+T',
     })
+    if (editable) {
+      items.push({
+        id: 'text-color',
+        label: zh ? '文字颜色' : 'Text Color',
+        icon: 'textColor',
+      })
+      items.push({
+        id: 'highlight',
+        label: zh ? '荧光标记' : 'Highlight',
+        icon: 'highlight',
+      })
+    }
     items.push({ divider: true })
   } else if (annotationsEnabled && targetCommentIds.length > 0) {
     items.push({
@@ -3218,6 +3258,14 @@ function handleEditorContextMenu(event) {
             suffix: captured.suffix || '',
           })
         }
+      } else if (actionId === 'text-color' || actionId === 'highlight') {
+        const sel = resolveContextMenuSelection()
+        if (sel && !sel.empty) {
+          editor.view.dispatch(editor.state.tr.setSelection(sel))
+        }
+        contextMenuBookmark = null
+        window.recordingEditor.captureFormatSelection()
+        post({ type: actionId === 'text-color' ? 'mark-color-request' : 'mark-highlight-request' })
       } else if (actionId === 'copy') {
         runCopy()
       } else if (actionId === 'cut') {
@@ -3338,6 +3386,34 @@ if (bubbleTranslateEl) {
         prefix: captured.prefix || '',
         suffix: captured.suffix || '',
       })
+    }
+  })
+}
+const bubbleColorEl = document.getElementById('recording-bubble-color')
+const bubbleHighlightEl = document.getElementById('recording-bubble-highlight')
+if (bubbleColorEl) {
+  bubbleColorEl.addEventListener('pointerdown', preventBubbleFocusLoss)
+  bubbleColorEl.addEventListener('mousedown', preventBubbleFocusLoss)
+  bubbleColorEl.addEventListener('click', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    hideSelectionBubble()
+    hideCommentTooltip()
+    if (window.recordingEditor.captureFormatSelection()) {
+      post({ type: 'mark-color-request' })
+    }
+  })
+}
+if (bubbleHighlightEl) {
+  bubbleHighlightEl.addEventListener('pointerdown', preventBubbleFocusLoss)
+  bubbleHighlightEl.addEventListener('mousedown', preventBubbleFocusLoss)
+  bubbleHighlightEl.addEventListener('click', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    hideSelectionBubble()
+    hideCommentTooltip()
+    if (window.recordingEditor.captureFormatSelection()) {
+      post({ type: 'mark-highlight-request' })
     }
   })
 }

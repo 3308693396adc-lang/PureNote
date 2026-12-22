@@ -15,6 +15,10 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>',
   selectAll:
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"></rect><path d="M8 9h8M8 13h8M8 17h5"></path></svg>',
+  textColor:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"></path><path d="m6 16 6-12 6 12"></path><path d="M8.5 11h7"></path></svg>',
+  highlight:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"></path><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"></path></svg>',
 }
 
 let activeMenuHandler = null
@@ -83,7 +87,7 @@ export function isContextMenuOpen() {
   return Boolean(menu && !menu.hidden && menu.dataset.open === 'true')
 }
 
-export function showContextMenu({ x, y, ariaLabel, items, onAction }) {
+export function showContextMenu({ x, y, ariaLabel, items, onAction, showShortcuts = true }) {
   const menu = ensureContextMenu()
   if (!menu || !Array.isArray(items) || !items.length) {
     hideContextMenu()
@@ -119,7 +123,7 @@ export function showContextMenu({ x, y, ariaLabel, items, onAction }) {
 
     btn.append(iconEl, labelEl)
 
-    if (item.shortcut) {
+    if (showShortcuts && item.shortcut) {
       const hintEl = document.createElement('span')
       hintEl.className = 'recording-context-menu-shortcut'
       hintEl.textContent = item.shortcut

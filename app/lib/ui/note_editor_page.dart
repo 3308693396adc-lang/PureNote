@@ -1431,6 +1431,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       focusEditor: false,
     );
     await _js(
+      'window.recordingEditor.setContextMenuEnabled(${Platform.isWindows || Platform.isLinux || Platform.isMacOS})',
+      focusEditor: false,
+    );
+    await _js(
       'window.recordingEditor.setCommentPreviews(${jsonEncode(_annotationPreviews)})',
       focusEditor: false,
     );
@@ -1807,6 +1811,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       }
     } else if (message.type == 'clipboard-paste') {
       unawaited(_pasteFromClipboard());
+    } else if (message.type == 'mark-color-request') {
+      unawaited(_pickMarkColor(false));
+    } else if (message.type == 'mark-highlight-request') {
+      unawaited(_pickMarkColor(true));
     } else if (message.type == 'composing') {
       final active = message.data['active'] == true;
       final wasComposing = _editorComposing;
@@ -4951,140 +4959,75 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   Widget _selectionTools({bool compact = false}) {
     final chinese = Localizations.localeOf(context).languageCode == 'zh';
     final paper = PaperPalette.of(context);
+    final colorLabel = chinese ? (compact ? '颜色' : '文字颜色') : (compact ? 'Color' : 'Text Color');
+    final hlLabel = chinese ? (compact ? '荧光' : '荧光标记') : 'Highlight';
     final annotateLabel = chinese ? '批注' : 'Annotate';
+    final translateLabel = chinese ? '翻译' : 'Translate';
+
+    Widget buildChip({
+      Key? key,
+      required IconData icon,
+      required String label,
+      required VoidCallback onPressed,
+      Color? foreground,
+    }) {
+      final btn = TextButton.icon(
+        key: key,
+        style: TextButton.styleFrom(
+          padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+          minimumSize: Size(0, compact ? 34 : 36),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: foreground,
+          shape: const StadiumBorder(),
+        ),
+        onPressed: onPressed,
+        icon: Icon(icon, size: compact ? 14.5 : 15.5),
+        label: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: compact ? 12 : 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+      return compact ? Expanded(child: btn) : btn;
+    }
+
     return Focus(
       canRequestFocus: false,
       descendantsAreFocusable: false,
       child: Row(
         mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
         children: [
-          for (final (highlight, label, icon) in [
-            (false, AppText.textColor, Icons.format_color_text_rounded),
-            (true, AppText.highlight, Icons.border_color_rounded),
-          ])
-            if (compact)
-              Expanded(
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(0, 38),
-                  ),
-                  onPressed: () => _pickMarkColor(highlight),
-                  child: UiText(
-                    label,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, height: 1.1),
-                  ),
-                ),
-              )
-            else
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 36),
-                  shape: const StadiumBorder(),
-                ),
-                onPressed: () => _pickMarkColor(highlight),
-                icon: Icon(icon, size: 15.5),
-                label: UiText(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
+          buildChip(
+            key: const ValueKey('selection-color-btn'),
+            icon: Icons.format_color_text_rounded,
+            label: colorLabel,
+            onPressed: () => _pickMarkColor(false),
+          ),
+          buildChip(
+            key: const ValueKey('selection-highlight-btn'),
+            icon: Icons.border_color_rounded,
+            label: hlLabel,
+            onPressed: () => _pickMarkColor(true),
+          ),
           if (_canAnnotate)
-            if (compact)
-              Expanded(
-                child: TextButton(
-                  key: const ValueKey('selection-annotate-btn'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(0, 38),
-                    foregroundColor: paper.amberGlow,
-                  ),
-                  onPressed: _addAnnotationFromSelection,
-                  child: Text(
-                    annotateLabel,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      height: 1.1,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              )
-            else
-              TextButton.icon(
-                key: const ValueKey('selection-annotate-btn'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(0, 36),
-                  foregroundColor: paper.amberGlow,
-                  shape: const StadiumBorder(),
-                ),
-                onPressed: _addAnnotationFromSelection,
-                icon: const Icon(
-                  Icons.add_comment_outlined,
-                  size: 15.5,
-                ),
-                label: Text(
-                  annotateLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-          if (compact)
-            Expanded(
-              child: TextButton(
-                key: const ValueKey('selection-translate-btn'),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  minimumSize: const Size(0, 38),
-                ),
-                onPressed: _translateSelection,
-                child: Text(
-                  chinese ? '翻译' : 'Translate',
-                  maxLines: 2,
-                  textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    height: 1.1,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            )
-          else
-            TextButton.icon(
-              key: const ValueKey('selection-translate-btn'),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: const Size(0, 36),
-                shape: const StadiumBorder(),
-              ),
-              onPressed: _translateSelection,
-              icon: const Icon(Icons.translate_rounded, size: 15.5),
-              label: Text(
-                chinese ? '翻译' : 'Translate',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+            buildChip(
+              key: const ValueKey('selection-annotate-btn'),
+              icon: Icons.add_comment_outlined,
+              label: annotateLabel,
+              foreground: paper.amberGlow,
+              onPressed: _addAnnotationFromSelection,
             ),
+          buildChip(
+            key: const ValueKey('selection-translate-btn'),
+            icon: Icons.translate_rounded,
+            label: translateLabel,
+            onPressed: _translateSelection,
+          ),
         ],
       ),
     );
@@ -5111,10 +5054,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         !_protected &&
         !_sourceMode &&
         '${_marks['selection'] ?? ''}'.isNotEmpty;
-    // Native Android's copy/paste menu floats immediately above the range.
-    // Keep formatting actions clear of that native floating menu.
-    final androidSelection =
-        hasSelection && Theme.of(context).platform == TargetPlatform.android;
+    // Keep the top app bar steady (title, saved badge, jump/scan/AI/menu) even
+    // while text is selected; selection actions live in the sleek bottom pill bar.
     final imeVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final typingBody =
         !_titleFocus.hasFocus &&
@@ -5142,9 +5083,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               ? 46
               : (MediaQuery.textScalerOf(context).scale(14) > 20 ? 62 : 52),
           titleSpacing: widget.embedded ? 8 : 4,
-          title: androidSelection
-              ? _selectionTools(compact: true)
-              : Row(
+          title: Row(
                   children: [
                     if (widget.embedded && widget.embeddedHeaderLeading != null)
                       Flexible(child: widget.embeddedHeaderLeading!)
@@ -5269,7 +5208,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                 ),
           actions: [
             // Persistent Top/Bottom crystalline water-drop segmented capsule
-            if (!androidSelection)
               Padding(
                 padding: EdgeInsets.symmetric(
                   vertical: 9,
@@ -5807,54 +5745,82 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                             wideSheet ? 16 : 8,
                             8,
                           ),
-                          child: _tools
-                              ? _toolbar()
-                              : Align(
-                                  alignment: Alignment.centerRight,
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                          if (hasSelection && !androidSelection)
-                                            Padding(
-                                              padding: const EdgeInsets.only(
-                                                right: 8,
-                                              ),
-                                              child: GlassSurface(
-                                                key: const ValueKey(
-                                                  'floating-selection-capsule',
-                                                ),
-                                                radius: 999,
-                                                elevation: 1.25,
-                                                crispSurface: true,
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2,
-                                                    ),
-                                                child: _selectionTools(),
-                                              ),
-                                            ),
-                                          LiquidGlassButton(
-                                            variant: LiquidGlassVariant.glass,
-                                            height: 36,
-                                            iconSize: 17,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                            ),
-                                            icon: Icons.text_fields_rounded,
-                                            label: uiLabel(
-                                              context,
-                                              AppText.format,
-                                            ),
-                                            onPressed: () =>
-                                                setState(() => _tools = true),
-                                          ),
-                                      ],
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (hasSelection && (phone || _tools))
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Align(
+                                    alignment: phone
+                                        ? Alignment.center
+                                        : Alignment.centerRight,
+                                    child: GlassSurface(
+                                      key: const ValueKey(
+                                        'floating-selection-capsule',
+                                      ),
+                                      radius: 999,
+                                      elevation: 1.25,
+                                      crispSurface: true,
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: phone ? 6 : 8,
+                                        vertical: 2,
+                                      ),
+                                      child: _selectionTools(compact: phone),
                                     ),
                                   ),
                                 ),
+                              _tools
+                                  ? _toolbar()
+                                  : Align(
+                                      alignment: Alignment.centerRight,
+                                      child: SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (hasSelection && !phone)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                  right: 8,
+                                                ),
+                                                child: GlassSurface(
+                                                  key: const ValueKey(
+                                                    'floating-selection-capsule',
+                                                  ),
+                                                  radius: 999,
+                                                  elevation: 1.25,
+                                                  crispSurface: true,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 2,
+                                                      ),
+                                                  child: _selectionTools(),
+                                                ),
+                                              ),
+                                            LiquidGlassButton(
+                                              variant: LiquidGlassVariant.glass,
+                                              height: 36,
+                                              iconSize: 17,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                              ),
+                                              icon: Icons.text_fields_rounded,
+                                              label: uiLabel(
+                                                context,
+                                                AppText.format,
+                                              ),
+                                              onPressed: () =>
+                                                  setState(() => _tools = true),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                            ],
+                          ),
                         ),
                       ),
                   ],
