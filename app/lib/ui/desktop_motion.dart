@@ -289,7 +289,11 @@ class _DesktopPillButtonState extends State<DesktopPillButton> {
     );
 
     if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
-      return Tooltip(message: widget.tooltip!, child: content);
+      return Tooltip(
+        message: widget.tooltip!,
+        waitDuration: const Duration(milliseconds: 520),
+        child: content,
+      );
     }
     return content;
   }
@@ -519,35 +523,46 @@ class _SidebarGlyphPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.45
+      ..strokeWidth = 1.5
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
 
-    final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(w * 0.08, h * 0.12, w * 0.84, h * 0.76),
-      Radius.circular(w * 0.20),
-    );
-    canvas.drawRRect(rect, paint);
+    final outerRect = Rect.fromLTWH(w * 0.07, h * 0.14, w * 0.86, h * 0.72);
+    final outer = RRect.fromRectAndRadius(outerRect, Radius.circular(w * 0.22));
+    final dividerX = w * 0.37;
 
-    final dividerX = w * 0.38;
+    // Subtle frosted accent inside the left pane so the panel silhouette reads effortlessly.
+    final leftPaneFill = Paint()
+      ..color = color.withValues(alpha: 0.11)
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.save();
+    canvas.clipRRect(outer);
+    canvas.drawRect(
+      Rect.fromLTRB(outerRect.left, outerRect.top, dividerX, outerRect.bottom),
+      leftPaneFill,
+    );
+    canvas.restore();
+
+    canvas.drawRRect(outer, paint);
     canvas.drawLine(
-      Offset(dividerX, h * 0.12),
-      Offset(dividerX, h * 0.88),
+      Offset(dividerX, outerRect.top),
+      Offset(dividerX, outerRect.bottom),
       paint,
     );
 
     final chevron = Path();
     if (collapsed) {
       chevron
-        ..moveTo(w * 0.58, h * 0.38)
-        ..lineTo(w * 0.72, h * 0.50)
-        ..lineTo(w * 0.58, h * 0.62);
+        ..moveTo(w * 0.57, h * 0.39)
+        ..lineTo(w * 0.71, h * 0.50)
+        ..lineTo(w * 0.57, h * 0.61);
     } else {
       chevron
-        ..moveTo(w * 0.70, h * 0.38)
-        ..lineTo(w * 0.56, h * 0.50)
-        ..lineTo(w * 0.70, h * 0.62);
+        ..moveTo(w * 0.69, h * 0.39)
+        ..lineTo(w * 0.55, h * 0.50)
+        ..lineTo(w * 0.69, h * 0.61);
     }
     canvas.drawPath(chevron, paint);
   }

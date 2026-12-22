@@ -204,8 +204,35 @@ select(1, 12)
 const mobileCtxEv = new window.MouseEvent('contextmenu', { clientX: 80, clientY: 120, bubbles: true, cancelable: true })
 hostEl.dispatchEvent(mobileCtxEv)
 assert.equal(mobileCtxEv.defaultPrevented, false, 'Mobile/Android contextmenu must NOT be prevented')
-assert.equal(menuEl.hidden, true, 'Desktop context menu must stay hidden on mobile/Android')
+assert.equal(menuEl.hidden, true, 'Desktop context menu must stay hidden on mobile/Android long-press event')
+
+// PN-BUG-032: Once touch/mobile selection settles, the unified vertical menu opens with ZERO Ctrl+ shortcuts
+assert.equal(api.openTouchSelectionMenuNow(), true, 'Touch settled selection should open unified vertical menu')
+assert.equal(menuEl.hidden, false, 'Touch unified vertical menu should be visible')
+assert.equal(menuEl.dataset.touch, 'true', 'Touch menu should mark data-touch=true')
+const touchActions = Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action)
+assert.deepEqual(touchActions, ['annotate', 'translate', 'text-color', 'highlight', 'cut', 'copy', 'paste', 'select-all'])
+assert.equal(menuEl.querySelectorAll('.recording-context-menu-shortcut').length, 0, 'Touch vertical menu must never show Ctrl+ shortcuts')
+assert.equal(menuEl.textContent.includes('Ctrl+'), false, 'Touch vertical menu text must never contain Ctrl+')
+
+messages.length = 0
+menuEl.querySelector('[data-action="text-color"]').click()
+assert.equal(menuEl.hidden, true, 'Touch vertical menu should close after tapping Text Color')
+assert.ok(messages.some(m => m.type === 'mark-color-request'), 'Touch menu Text Color should emit mark-color-request')
+
+select(1, 12)
+assert.equal(api.openTouchSelectionMenuNow(), true)
+messages.length = 0
+menuEl.querySelector('[data-action="highlight"]').click()
+assert.ok(messages.some(m => m.type === 'mark-highlight-request'), 'Touch menu Highlight should emit mark-highlight-request')
+
+// Desktop left-drag selection must keep horizontal #recording-selection-bubble hidden (vertical menu is right-click only)
 api.setContextMenuEnabled(true)
+select(1, 12)
+hostEl.dispatchEvent(new window.MouseEvent('pointerdown', { button: 0, bubbles: true }))
+window.dispatchEvent(new window.MouseEvent('pointerup', { button: 0, bubbles: true }))
+const bubbleEl = window.document.getElementById('recording-selection-bubble')
+assert.equal(bubbleEl.hidden, true, 'Desktop horizontal selection bubble must stay hidden after left-drag selection')
 
 // Coarse pointer media query also suppresses desktop contextmenu
 const origMatchMedia = window.matchMedia

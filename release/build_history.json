@@ -1,5 +1,5 @@
 {
-  "last_allocated": 213,
+  "last_allocated": 216,
   "builds": [
     {
       "version": "1.0.0",
@@ -1292,6 +1292,24 @@
       "code": 213,
       "status": "reserved_candidate",
       "utc": "2026-12-22T10:49:42.713985+00:00"
+    },
+    {
+      "version": "1.0.3",
+      "code": 214,
+      "status": "reserved_candidate",
+      "utc": "2026-12-22T14:48:46.758381+00:00"
+    },
+    {
+      "version": "1.0.3",
+      "code": 215,
+      "status": "reserved_candidate",
+      "utc": "2026-12-22T15:01:01.296153+00:00"
+    },
+    {
+      "version": "1.0.3",
+      "code": 216,
+      "status": "reserved_candidate",
+      "utc": "2026-12-22T15:13:08.123820+00:00"
     }
   ]
 }

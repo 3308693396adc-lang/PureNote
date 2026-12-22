@@ -17,6 +17,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.net.http.SslError
 import android.os.Bundle
@@ -26,6 +27,8 @@ import android.os.Message
 import android.view.ActionMode
 import android.view.Display
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -66,6 +69,8 @@ class MainActivity : FlutterActivity() {
     private var pendingRestoreWebViewIme = false
     private var activeActionMode: ActionMode? = null
     private var suppressActionModeUntilMs = 0L
+    private var customWebViewSelectionMenuEnabled = false
+    private var editorWebViewHasSelection = false
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
     private var targetPeakRefreshRate: Float = 60f
@@ -289,6 +294,14 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                     return@setMethodCallHandler
                 }
+                if (call.method == "setWebViewSelectionMenuGuard") {
+                    customWebViewSelectionMenuEnabled =
+                        call.argument<Boolean>("enabled") ?: false
+                    editorWebViewHasSelection =
+                        call.argument<Boolean>("hasSelection") ?: false
+                    result.success(true)
+                    return@setMethodCallHandler
+                }
                 if (call.method != "open") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -380,6 +393,87 @@ class MainActivity : FlutterActivity() {
                 }, 60L)
             }
         }
+    }
+
+    override fun onWindowStartingActionMode(
+        callback: ActionMode.Callback?,
+        type: Int,
+    ): ActionMode? {
+        if (callback != null &&
+            type == ActionMode.TYPE_FLOATING &&
+            customWebViewSelectionMenuEnabled &&
+            isVisibleWebViewFocused()
+        ) {
+            val wrapped = object : ActionMode.Callback2() {
+                private var suppressedNativeBar = false
+
+                private fun menuHasSelectionActions(menu: Menu?): Boolean {
+                    if (menu == null) return false
+                    for (i in 0 until menu.size()) {
+                        val item = menu.getItem(i)
+                        val id = item.itemId
+                        if (id == android.R.id.copy || id == android.R.id.cut) {
+                            return true
+                        }
+                        val title = item.title?.toString()?.trim()?.lowercase() ?: ""
+                        if (title == "copy" || title == "cut" || title == "复制" || title == "剪切") {
+                            return true
+                        }
+                    }
+                    return false
+                }
+
+                private fun shouldHideNativeBar(menu: Menu?): Boolean {
+                    return customWebViewSelectionMenuEnabled &&
+                        (editorWebViewHasSelection || menuHasSelectionActions(menu))
+                }
+
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    val keep = callback.onCreateActionMode(mode, menu)
+                    suppressedNativeBar = keep && shouldHideNativeBar(menu)
+                    if (suppressedNativeBar) {
+                        menu.clear()
+                    }
+                    return keep
+                }
+
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    val changed = callback.onPrepareActionMode(mode, menu)
+                    suppressedNativeBar = shouldHideNativeBar(menu)
+                    if (suppressedNativeBar) {
+                        menu.clear()
+                    }
+                    return changed
+                }
+
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                    return callback.onActionItemClicked(mode, item)
+                }
+
+                override fun onDestroyActionMode(mode: ActionMode) {
+                    suppressedNativeBar = false
+                    callback.onDestroyActionMode(mode)
+                }
+
+                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                    if (callback is ActionMode.Callback2) {
+                        callback.onGetContentRect(mode, view, outRect)
+                    }
+                    if (customWebViewSelectionMenuEnabled &&
+                        (suppressedNativeBar || editorWebViewHasSelection)
+                    ) {
+                        outRect.set(0, 0, 0, 0)
+                    }
+                }
+            }
+            return super.onWindowStartingActionMode(wrapped, type)
+        }
+        return super.onWindowStartingActionMode(callback, type)
+    }
+
+    private fun isVisibleWebViewFocused(): Boolean {
+        val webView = findVisibleWebView(window?.decorView) ?: return false
+        return webView.hasFocus()
     }
 
     override fun onActionModeStarted(mode: ActionMode?) {

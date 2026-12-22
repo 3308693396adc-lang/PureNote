@@ -43,16 +43,21 @@ function ensureContextMenu() {
     }
     menu.addEventListener('pointerdown', preventFocus)
     menu.addEventListener('mousedown', preventFocus)
+    menu.addEventListener('touchstart', (event) => {
+      event.stopPropagation()
+    }, { passive: true })
     menu.addEventListener('contextmenu', preventFocus)
   }
   if (!globalBound && document) {
     globalBound = true
-    document.addEventListener('pointerdown', (event) => {
+    const closeIfOutside = (event) => {
       if (!activeMenuHandler) return
       const el = document.getElementById(CONTEXT_MENU_ID)
       if (el && el.contains(event.target)) return
       hideContextMenu()
-    }, true)
+    }
+    document.addEventListener('pointerdown', closeIfOutside, true)
+    document.addEventListener('touchstart', closeIfOutside, { passive: true, capture: true })
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && activeMenuHandler) {
         event.preventDefault()
@@ -79,6 +84,7 @@ export function hideContextMenu() {
   if (menu) {
     menu.hidden = true
     menu.dataset.open = 'false'
+    menu.dataset.touch = 'false'
   }
 }
 
@@ -87,7 +93,16 @@ export function isContextMenuOpen() {
   return Boolean(menu && !menu.hidden && menu.dataset.open === 'true')
 }
 
-export function showContextMenu({ x, y, ariaLabel, items, onAction, showShortcuts = true }) {
+export function showContextMenu({
+  x,
+  y,
+  anchorRect = null,
+  ariaLabel,
+  items,
+  onAction,
+  showShortcuts = true,
+  touchMode = false,
+}) {
   const menu = ensureContextMenu()
   if (!menu || !Array.isArray(items) || !items.length) {
     hideContextMenu()
@@ -95,6 +110,7 @@ export function showContextMenu({ x, y, ariaLabel, items, onAction, showShortcut
   }
   menu.innerHTML = ''
   if (ariaLabel) menu.setAttribute('aria-label', ariaLabel)
+  menu.dataset.touch = touchMode ? 'true' : 'false'
   activeMenuHandler = onAction
 
   for (const item of items) {
@@ -143,15 +159,42 @@ export function showContextMenu({ x, y, ariaLabel, items, onAction, showShortcut
   menu.hidden = false
   menu.dataset.open = 'true'
 
-  const mw = menu.offsetWidth || 196
-  const mh = menu.offsetHeight || items.length * 36
+  const mw = menu.offsetWidth || (touchMode ? 184 : 196)
+  const mh = menu.offsetHeight || items.length * (touchMode ? 40 : 36)
   const vw = window.innerWidth || document.documentElement?.clientWidth || 800
-  const vh = window.innerHeight || document.documentElement?.clientHeight || 600
+  const layoutVh = window.innerHeight || document.documentElement?.clientHeight || 600
+  const vvVh = window.visualViewport && typeof window.visualViewport.height === 'number' && window.visualViewport.height > 0
+    ? Math.round(window.visualViewport.height)
+    : layoutVh
+  const vh = Math.min(layoutVh, vvVh)
   const pad = 10
-  const rawX = Number.isFinite(x) ? x : 16
-  const rawY = Number.isFinite(y) ? y : 16
-  const left = Math.max(pad, Math.min(vw - mw - pad, Math.round(rawX)))
-  const top = Math.max(pad, Math.min(vh - mh - pad, Math.round(rawY)))
+
+  let left
+  let top
+  if (anchorRect && Number.isFinite(anchorRect.top) && Number.isFinite(anchorRect.bottom)) {
+    const centerX = (Number.isFinite(anchorRect.left) ? anchorRect.left : 0) +
+      Math.max(0, Number.isFinite(anchorRect.width) ? anchorRect.width : 0) / 2
+    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(centerX - mw / 2)))
+    // Keep clear of Android/iOS selection teardrop handles (~44px below selection).
+    const handleClearance = touchMode ? 44 : 10
+    const belowTop = Math.round(anchorRect.bottom + handleClearance)
+    const aboveTop = Math.round(anchorRect.top - mh - 12)
+    if (belowTop + mh <= vh - pad) {
+      top = belowTop
+    } else if (aboveTop >= pad) {
+      top = aboveTop
+    } else {
+      const spaceBelow = Math.max(0, vh - pad - belowTop)
+      const spaceAbove = Math.max(0, anchorRect.top - 12 - pad)
+      const preferred = spaceBelow >= spaceAbove ? belowTop : aboveTop
+      top = Math.max(pad, Math.min(Math.max(pad, vh - mh - pad), preferred))
+    }
+  } else {
+    const rawX = Number.isFinite(x) ? x : 16
+    const rawY = Number.isFinite(y) ? y : 16
+    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(rawX)))
+    top = Math.max(pad, Math.min(vh - mh - pad, Math.round(rawY)))
+  }
   menu.style.left = `${left}px`
   menu.style.top = `${top}px`
   return true

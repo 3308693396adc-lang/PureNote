@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import '../calendar/calendar_store.dart';
 import '../markdown/markdown_codec.dart';
+import '../mindmap/mindmap_store.dart';
 import '../release_info.dart';
 import '../settings/app_settings.dart';
 import '../settings/home_motto_pref.dart';
@@ -654,12 +655,16 @@ class CloudGlassVaultSync {
       CloudSyncFileEntry local,
       CloudSyncFileEntry remote,
     ) async {
-      if (!path.toLowerCase().endsWith('.md')) return false;
+      final isMd = path.toLowerCase().endsWith('.md');
+      final isMindMap = MindMapStore.isMapPath(path);
+      if (!isMd && !isMindMap) return false;
       final bytes = await _readScrubbedLocalBytes(path);
       if (await sha256BytesBackground(bytes) != local.sha256) {
-        throw StateError('笔记在同步时已更新，请稍后重试');
+        throw StateError(isMindMap ? '脑图在同步时已更新，请稍后重试' : '笔记在同步时已更新，请稍后重试');
       }
-      return _hasParent(bytes, remote.sha256);
+      return isMd
+          ? _hasParent(bytes, remote.sha256)
+          : _hasMindMapParent(bytes, remote.sha256);
     }
 
     Future<void> recordMetaRefresh(String path, Uint8List writtenBytes) async {
@@ -675,7 +680,9 @@ class CloudGlassVaultSync {
 
     Future<void> writeLocalAndUpdateCache(String path, Uint8List bytes) async {
       await _ensureParentDir(path);
-      if (path.toLowerCase().endsWith('.md')) {
+      final isMd = path.toLowerCase().endsWith('.md');
+      final isMindMap = MindMapStore.isMapPath(path);
+      if (isMd || isMindMap) {
         // The editor can autosave while a remote blob is downloading.
         // Never install a download over a version we have not reconciled.
         final expected = pendingMetaRefresh[path]?.sha256 ?? localFiles[path]?.sha256;
@@ -683,7 +690,7 @@ class CloudGlassVaultSync {
             ? await sha256BytesBackground(await _readScrubbedLocalBytes(path))
             : null;
         if (current != expected) {
-          throw StateError('笔记在同步时已更新，请稍后重试');
+          throw StateError(isMindMap ? '脑图在同步时已更新，请稍后重试' : '笔记在同步时已更新，请稍后重试');
         }
       }
       await fs.writeBytesAtomic(path, bytes);
@@ -897,6 +904,35 @@ class CloudGlassVaultSync {
         if (protectActiveEditorFile &&
             path == cleanActiveEdit &&
             remoteChangedSinceBase) {
+          if (MindMapStore.isMapPath(path)) {
+            final remoteBytes = await fetchVerifiedBlob(remote, path);
+            final clonedPath = await _cloneConflictingMindMap(
+              remoteBytes,
+              labelSuffix: '云端更新',
+            );
+            if (clonedPath != null) {
+              final clonedRaw = await fs.readBytes(clonedPath);
+              final clonedBytes = clonedRaw is Uint8List
+                  ? clonedRaw
+                  : Uint8List.fromList(clonedRaw);
+              await recordMetaRefresh(clonedPath, clonedBytes);
+              changedLocalPaths.add(clonedPath);
+              final clonedSha = await sha256BytesBackground(clonedBytes);
+              inMemoryUploadPayloads[clonedPath] = clonedBytes;
+              pendingUploadPaths.add(clonedPath);
+              finalManifestFiles[clonedPath] = CloudSyncFileEntry(
+                sha256: clonedSha,
+                size: clonedBytes.length,
+                modifiedMs: DateTime.now().millisecondsSinceEpoch,
+              );
+              nextBaseHashes[clonedPath] = clonedSha;
+            }
+            finalManifestFiles[path] = remote;
+            nextBaseHashes[path] = remote.sha256;
+            downloadedCount++;
+            conflictsCount++;
+            continue;
+          }
           // Never materialize the same remote version twice.
           final alreadyKept = <String, CloudSyncFileEntry>{
             ...localFiles,
@@ -993,12 +1029,16 @@ class CloudGlassVaultSync {
         final remoteBytes = await fetchVerifiedBlob(remote, path);
         final localBytes = await _readScrubbedLocalBytes(path);
 
-        if (path.toLowerCase().endsWith('.md')) {
+        if (path.toLowerCase().endsWith('.md') || MindMapStore.isMapPath(path)) {
+          final isMindMap = MindMapStore.isMapPath(path);
           final currentHash = await sha256BytesBackground(localBytes);
           if (currentHash != local.sha256) {
-            throw StateError('笔记在同步时已更新，请稍后重试');
+            throw StateError(isMindMap ? '脑图在同步时已更新，请稍后重试' : '笔记在同步时已更新，请稍后重试');
           }
-          if (_hasParent(remoteBytes, currentHash)) {
+          final remoteContinuesLocal = isMindMap
+              ? _hasMindMapParent(remoteBytes, currentHash)
+              : _hasParent(remoteBytes, currentHash);
+          if (remoteContinuesLocal) {
             await _archiveToTrash(path, localBytes, prefix: 'sync-prev');
             await writeLocalAndUpdateCache(path, remoteBytes);
             finalManifestFiles[path] = remote;
@@ -1057,6 +1097,35 @@ class CloudGlassVaultSync {
 
         if (CalendarStore.isEventPath(path)) {
           final clonedPath = await _cloneConflictingCalendarEvent(localBytes);
+          if (clonedPath != null) {
+            final clonedRaw = await fs.readBytes(clonedPath);
+            final clonedBytes = clonedRaw is Uint8List
+                ? clonedRaw
+                : Uint8List.fromList(clonedRaw);
+            await recordMetaRefresh(clonedPath, clonedBytes);
+            changedLocalPaths.add(clonedPath);
+            final clonedSha = await sha256BytesBackground(clonedBytes);
+            inMemoryUploadPayloads[clonedPath] = clonedBytes;
+            pendingUploadPaths.add(clonedPath);
+            finalManifestFiles[clonedPath] = CloudSyncFileEntry(
+              sha256: clonedSha,
+              size: clonedBytes.length,
+              modifiedMs: DateTime.now().millisecondsSinceEpoch,
+            );
+            nextBaseHashes[clonedPath] = clonedSha;
+          } else {
+            await _archiveToTrash(path, localBytes, prefix: 'sync-conflict');
+          }
+          await writeLocalAndUpdateCache(path, remoteBytes);
+          finalManifestFiles[path] = remote;
+          nextBaseHashes[path] = remote.sha256;
+          downloadedCount++;
+          conflictsCount++;
+          continue;
+        }
+
+        if (MindMapStore.isMapPath(path)) {
+          final clonedPath = await _cloneConflictingMindMap(localBytes);
           if (clonedPath != null) {
             final clonedRaw = await fs.readBytes(clonedPath);
             final clonedBytes = clonedRaw is Uint8List
@@ -1447,6 +1516,48 @@ class CloudGlassVaultSync {
                 await _archiveToTrash(p, localBytes, prefix: 'sync-conflict');
               }
               final remoteBytes = await fetchVerifiedBlob(latestEntry, p);
+              await writeLocalAndUpdateCache(p, remoteBytes);
+              finalManifestFiles[p] = latestEntry;
+              nextBaseHashes[p] = latestEntry.sha256;
+              downloadedCount++;
+              conflictsCount++;
+            } else if (MindMapStore.isMapPath(p)) {
+              final localBytes = await _readScrubbedLocalBytes(p);
+              final remoteBytes = await fetchVerifiedBlob(latestEntry, p);
+              if (_hasMindMapParent(remoteBytes, ourPlanned.sha256)) {
+                await _archiveToTrash(p, localBytes, prefix: 'sync-prev');
+                await writeLocalAndUpdateCache(p, remoteBytes);
+                finalManifestFiles[p] = latestEntry;
+                nextBaseHashes[p] = latestEntry.sha256;
+                downloadedCount++;
+                continue;
+              }
+              final clonedPath = await _cloneConflictingMindMap(localBytes);
+              if (clonedPath != null) {
+                final clonedRaw = await fs.readBytes(clonedPath);
+                final clonedBytes = clonedRaw is Uint8List
+                    ? clonedRaw
+                    : Uint8List.fromList(clonedRaw);
+                await recordMetaRefresh(clonedPath, clonedBytes);
+                changedLocalPaths.add(clonedPath);
+                final clonedSha = await sha256BytesBackground(clonedBytes);
+                if (!uploadedBlobHashes.contains(clonedSha)) {
+                  await backend.writeNoteFileBytes(
+                    'objects/$clonedSha.blob',
+                    clonedBytes,
+                  );
+                  uploadedBlobHashes.add(clonedSha);
+                  uploadedCount++;
+                }
+                finalManifestFiles[clonedPath] = CloudSyncFileEntry(
+                  sha256: clonedSha,
+                  size: clonedBytes.length,
+                  modifiedMs: DateTime.now().millisecondsSinceEpoch,
+                );
+                nextBaseHashes[clonedPath] = clonedSha;
+              } else {
+                await _archiveToTrash(p, localBytes, prefix: 'sync-conflict');
+              }
               await writeLocalAndUpdateCache(p, remoteBytes);
               finalManifestFiles[p] = latestEntry;
               nextBaseHashes[p] = latestEntry.sha256;
@@ -2299,6 +2410,20 @@ class CloudGlassVaultSync {
     }
   }
 
+  static bool _hasMindMapParent(Uint8List bytes, String hash) {
+    if (hash.isEmpty) return false;
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is! Map) return false;
+      final id = decoded['id'];
+      final priors = decoded['priorRevisions'];
+      if (id is! String || id.isEmpty || priors is! List) return false;
+      return priors.take(16).any((entry) => entry is String && entry == hash);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static bool _needsScrub(String path) => path == '.recording/settings.json';
 
   static Uint8List _scrubSecrets(String path, Uint8List data) {
@@ -2568,6 +2693,43 @@ class CloudGlassVaultSync {
         );
         return sanitizedLocal.bytes;
       }
+    }
+  }
+
+  Future<String?> _cloneConflictingMindMap(
+    Uint8List sourceBytes, {
+    String labelSuffix = '冲突副本',
+  }) async {
+    try {
+      final rawText = utf8.decode(sourceBytes);
+      final decoded = jsonDecode(rawText);
+      final origId = decoded is Map && decoded['id'] is String
+          ? decoded['id'] as String
+          : '00000000-0000-4000-8000-000000000000';
+      final map = MindMapStore.decodeFile(MindMapStore.path(origId), rawText);
+      var id = newId();
+      while (await fs.exists(MindMapStore.path(id))) {
+        id = newId();
+      }
+      final target = MindMapStore.path(id);
+      final cleanTitle = map.title.trim().isEmpty ? '未命名思维导图' : map.title.trim();
+      final nextTitle = cleanTitle.contains('（$labelSuffix）')
+          ? cleanTitle
+          : '$cleanTitle（$labelSuffix）';
+      await _ensureParentDir(target);
+      await fs.writeStringAtomic(
+        target,
+        map
+            .copyWith(
+              id: id,
+              title: nextTitle,
+              priorRevisions: const [],
+            )
+            .encode(),
+      );
+      return target;
+    } catch (_) {
+      return null;
     }
   }
 

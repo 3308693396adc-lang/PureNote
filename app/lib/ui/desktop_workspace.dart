@@ -1,3 +1,5 @@
+import 'dart:ui' show lerpDouble;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -9,6 +11,7 @@ import 'book_navigation.dart';
 import 'desktop_book_cover.dart';
 import 'desktop_motion.dart';
 import 'desktop_window_controls.dart';
+import 'pure_sidebar_icons.dart';
 import 'trash_page.dart';
 
 typedef DesktopActions = ({VoidCallback search, VoidCallback assistant});
@@ -56,11 +59,16 @@ class DesktopWorkspace extends StatefulWidget {
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
 }
 
-class _DesktopWorkspaceState extends State<DesktopWorkspace> {
+class _DesktopWorkspaceState extends State<DesktopWorkspace>
+    with SingleTickerProviderStateMixin {
   bool? _collapsed;
-  bool _animateSidebar = false;
   bool _sidebarTransitioning = false;
+  double? _frozenStageWidth;
+  double _animFromSidebarWidth = 220.0;
+  double _animToSidebarWidth = 220.0;
   double? _lastLayoutWidth;
+  late final AnimationController _sidebarController;
+  late final Animation<double> _sidebarCurve;
   final _expanded = <String>{};
   String? _lastBook;
 
@@ -70,7 +78,68 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   @override
   void initState() {
     super.initState();
+    _sidebarController = AnimationController(
+      vsync: this,
+      duration: DesktopMotion.sidebarDuration,
+      value: 1.0,
+    );
+    _sidebarCurve = CurvedAnimation(
+      parent: _sidebarController,
+      curve: DesktopMotion.springSidebar,
+    );
+    _sidebarController.addStatusListener(_handleSidebarStatus);
     _followBook();
+  }
+
+  void _handleSidebarStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _sidebarTransitioning && mounted) {
+      setState(() {
+        _sidebarTransitioning = false;
+        _frozenStageWidth = null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _sidebarController.removeStatusListener(_handleSidebarStatus);
+    _sidebarController.dispose();
+    super.dispose();
+  }
+
+  void _toggleSidebar({
+    required bool currentRail,
+    required double currentSidebarWidth,
+    required double nextSidebarWidth,
+    required double currentStageWidth,
+  }) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (reduceMotion) {
+      setState(() {
+        _collapsed = !currentRail;
+        _sidebarTransitioning = false;
+        _frozenStageWidth = null;
+      });
+      return;
+    }
+    final liveFrom = _sidebarTransitioning
+        ? lerpDouble(
+            _animFromSidebarWidth,
+            _animToSidebarWidth,
+            _sidebarCurve.value,
+          )!
+        : currentSidebarWidth;
+    setState(() {
+      // Freeze stage content at the PRE-CLICK width so Frame 0 and every
+      // flight frame perform ZERO HomePage / card-grid relayout or texture
+      // re-rasterization. Content settles cleanly once the glide lands.
+      _frozenStageWidth ??= currentStageWidth;
+      _animFromSidebarWidth = liveFrom;
+      _animToSidebarWidth = nextSidebarWidth;
+      _collapsed = !currentRail;
+      _sidebarTransitioning = true;
+    });
+    _sidebarController.forward(from: 0.0);
   }
 
   @override
@@ -113,113 +182,145 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         if (_lastLayoutWidth != null && (_lastLayoutWidth! - width).abs() > 0.5) {
-          _animateSidebar = false;
+          if (_sidebarTransitioning) {
+            _sidebarController.value = 1.0;
+            _sidebarTransitioning = false;
+            _frozenStageWidth = null;
+          }
         }
         _lastLayoutWidth = width;
         final forcedRail = width < 840;
         final rail = forcedRail || (_collapsed ?? width < 960);
         final expandedWidth = (width * .178).clamp(206.0, 250.0);
-        final sidebarWidth = rail ? 68.0 : expandedWidth;
-        final targetStageWidth =
-            (width - sidebarWidth - 10).clamp(120.0, double.infinity);
+        final targetSidebarWidth = rail ? 68.0 : expandedWidth;
+        final settledStageWidth =
+            (width - targetSidebarWidth - 10).clamp(120.0, double.infinity);
 
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AnimatedContainer(
-              key: const ValueKey('desktop-sidebar'),
-              duration: _animateSidebar
-                  ? DesktopMotion.sidebarDuration
-                  : Duration.zero,
-              curve: DesktopMotion.springSidebar,
-              width: sidebarWidth,
-              onEnd: () {
-                if (_sidebarTransitioning && mounted) {
-                  setState(() => _sidebarTransitioning = false);
-                }
-              },
-              // Single fixed-width cached sidebar clipped cleanly during glide:
-              // zero AnimatedOpacity SaveLayers, zero text reflow, zero double mount.
-              child: ClipRect(
-                child: OverflowBox(
-                  alignment: Alignment.topLeft,
-                  minWidth: sidebarWidth,
-                  maxWidth: sidebarWidth,
-                  child: RepaintBoundary(
-                    child: _sidebar(
-                      paper,
-                      rail: rail,
-                      forced: forcedRail,
-                      interactive: true,
-                    ),
-                  ),
-                ),
+        // During flight, keep the expanded sidebar's cached GPU layer mounted
+        // and glide it cleanly via Transform.translate rather than snapping
+        // text away on Frame 0 and exposing a 160px empty gap.
+        final renderRailContent = !_sidebarTransitioning && rail;
+        final sidebarContentWidth = renderRailContent ? 68.0 : expandedWidth;
+        final lockedStageWidth = _sidebarTransitioning
+            ? (_frozenStageWidth ?? settledStageWidth)
+            : null;
+        final toolbarStageWidth = lockedStageWidth ?? settledStageWidth;
+
+        // Pre-build stable RepaintBoundary subtrees OUTSIDE AnimatedBuilder so
+        // every flight frame performs zero widget rebuilds inside the sidebar
+        // or main library stage.
+        final cachedSidebar = RepaintBoundary(
+          child: _sidebar(
+            paper,
+            rail: renderRailContent,
+            effectiveRail: rail,
+            forced: forcedRail,
+            expandedWidth: expandedWidth,
+            currentStageWidth: settledStageWidth,
+            interactive: true,
+          ),
+        );
+        final cachedToolbar = _toolbar(paper, stageWidth: toolbarStageWidth);
+        final cachedStageContent = RepaintBoundary(child: widget.child);
+
+        final stageDecoration = BoxDecoration(
+          borderRadius: stageRadius,
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              tokens.surfacePanelTopSolid.withValues(
+                alpha: dark ? 0.84 : 0.72,
               ),
-            ),
-            Expanded(
-              // No outer RepaintBoundary here: its width changes every frame
-              // during sidebar animation, which would otherwise allocate &
-              // rasterize a full-screen GPU texture on every frame.
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: stageRadius,
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        tokens.surfacePanelTopSolid.withValues(
-                          alpha: dark ? 0.84 : 0.72,
-                        ),
-                        tokens.surfacePanelBottomSolid.withValues(
-                          alpha: dark ? 0.78 : 0.58,
-                        ),
-                      ],
-                    ),
-                    border: Border.all(
-                      color: stageBorderColor,
-                      width: 0.85,
-                    ),
-                    // Skip full-screen Gaussian shadow convolution while gliding.
-                    boxShadow: _sidebarTransitioning
-                        ? null
-                        : [
-                            BoxShadow(
-                              color: (dark ? Colors.black : tokens.shadowRgb)
-                                  .withValues(alpha: dark ? 0.28 : 0.08),
-                              blurRadius: 14,
-                              spreadRadius: -3,
-                              offset: const Offset(0, 5),
-                            ),
-                          ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: stageRadius,
-                    child: Column(
-                      children: [
-                        _toolbar(paper, stageWidth: targetStageWidth),
-                        Expanded(
-                          child: ClipRect(
-                            child: OverflowBox(
-                              alignment: Alignment.topLeft,
-                              minWidth: _sidebarTransitioning
-                                  ? targetStageWidth
-                                  : null,
-                              maxWidth: _sidebarTransitioning
-                                  ? targetStageWidth
-                                  : null,
-                              child: RepaintBoundary(child: widget.child),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+              tokens.surfacePanelBottomSolid.withValues(
+                alpha: dark ? 0.78 : 0.58,
               ),
+            ],
+          ),
+          border: Border.all(
+            color: stageBorderColor,
+            width: 0.85,
+          ),
+          // Constant ultra-light shadow avoids any end-of-flight shadow pop.
+          boxShadow: [
+            BoxShadow(
+              color: (dark ? Colors.black : tokens.shadowRgb)
+                  .withValues(alpha: dark ? 0.18 : 0.05),
+              blurRadius: 8,
+              spreadRadius: -2,
+              offset: const Offset(0, 3),
             ),
           ],
+        );
+
+        Widget buildShell(double liveSidebarWidth, double progress) {
+          final slideDx = _sidebarTransitioning
+              ? (rail ? -progress * 14.0 : -(1.0 - progress) * 14.0)
+              : 0.0;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AnimatedContainer(
+                key: const ValueKey('desktop-sidebar'),
+                duration: Duration.zero,
+                width: liveSidebarWidth,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: sidebarContentWidth,
+                    maxWidth: sidebarContentWidth,
+                    child: Transform.translate(
+                      offset: Offset(slideDx, 0),
+                      child: cachedSidebar,
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
+                  child: DecoratedBox(
+                    decoration: stageDecoration,
+                    child: ClipRRect(
+                      borderRadius: stageRadius,
+                      child: Column(
+                        children: [
+                          cachedToolbar,
+                          Expanded(
+                            child: ClipRect(
+                              child: OverflowBox(
+                                alignment: Alignment.topLeft,
+                                minWidth: lockedStageWidth,
+                                maxWidth: lockedStageWidth,
+                                child: cachedStageContent,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        if (!_sidebarTransitioning) {
+          return buildShell(targetSidebarWidth, 1.0);
+        }
+
+        return AnimatedBuilder(
+          animation: _sidebarCurve,
+          builder: (context, _) {
+            final t = _sidebarCurve.value;
+            final liveWidth = lerpDouble(
+              _animFromSidebarWidth,
+              _animToSidebarWidth,
+              t,
+            )!;
+            return buildShell(liveWidth, t);
+          },
         );
       },
     );
@@ -228,7 +329,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   Widget _sidebar(
     PaperPalette paper, {
     required bool rail,
+    required bool effectiveRail,
     required bool forced,
+    required double expandedWidth,
+    required double currentStageWidth,
     bool interactive = true,
   }) {
     final tokens = paper.tokens;
@@ -238,33 +342,40 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     final collapse = DesktopPillButton(
       key: interactive ? const ValueKey('desktop-toggle-sidebar') : null,
       size: 32,
-      tooltip: rail
+      tooltip: effectiveRail
           ? (zh ? '展开侧栏' : 'Expand sidebar')
           : (zh ? '收起侧栏' : 'Collapse sidebar'),
-      onPressed: () => setState(() {
-        _animateSidebar = true;
-        _sidebarTransitioning = true;
-        _collapsed = !rail;
-      }),
+      onPressed: () {
+        final curW = effectiveRail ? 68.0 : expandedWidth;
+        final nextW = effectiveRail ? expandedWidth : 68.0;
+        _toggleSidebar(
+          currentRail: effectiveRail,
+          currentSidebarWidth: curW,
+          nextSidebarWidth: nextW,
+          currentStageWidth: currentStageWidth,
+        );
+      },
       iconWidget: DesktopSidebarToggleGlyph(
-        collapsed: rail,
-        size: 14.5,
+        collapsed: effectiveRail,
+        size: 15.5,
       ),
     );
 
-    Widget section(String id, String label, IconData icon) {
+    Widget section(String id, String label, PureSidebarIconKind iconKind) {
       final selected = active == id;
       final button = _NavigationItem(
         key: interactive
             ? ValueKey('home-tab-${id == 'all' ? 'books' : id}')
             : null,
         label: label,
-        icon: Icon(
-          icon,
-          size: 18.5,
+        icon: PureSidebarIcon(
+          iconKind,
+          size: 18.0,
+          selected: selected,
           color: selected
               ? tokens.accentText
               : tokens.accentText.withValues(alpha: 0.78),
+          tintColor: tokens.accent,
         ),
         selected: selected,
         rail: rail,
@@ -364,22 +475,22 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                         section(
                           'all',
                           zh ? '书本' : 'Books',
-                          Icons.auto_stories_outlined,
+                          PureSidebarIconKind.books,
                         ),
                         section(
                           'recent',
                           zh ? '最近' : 'Recent',
-                          Icons.history_rounded,
+                          PureSidebarIconKind.recent,
                         ),
                         section(
                           'quick',
                           zh ? '速记' : 'Quick Notes',
-                          Icons.edit_note_rounded,
+                          PureSidebarIconKind.quickNotes,
                         ),
                         section(
                           'starred',
                           zh ? '收藏' : 'Favorites',
-                          Icons.star_border_rounded,
+                          PureSidebarIconKind.starred,
                         ),
                       ],
                     ),
@@ -399,10 +510,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             key: interactive ? const ValueKey('desktop-trash') : null,
             label: zh ? '回收站' : 'Trash',
             rail: rail,
-            icon: Icon(
-              Icons.delete_outline_rounded,
-              size: 18.5,
+            icon: PureSidebarIcon(
+              PureSidebarIconKind.trash,
+              size: 18.0,
               color: tokens.accentText.withValues(alpha: 0.80),
+              tintColor: tokens.accent,
             ),
             onTap: _openTrash,
           ),
@@ -410,10 +522,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             key: interactive ? const ValueKey('top-settings-btn') : null,
             label: zh ? '设置' : 'Settings',
             rail: rail,
-            icon: Icon(
-              Icons.settings_outlined,
-              size: 18.5,
+            icon: PureSidebarIcon(
+              PureSidebarIconKind.settings,
+              size: 18.0,
               color: tokens.accentText.withValues(alpha: 0.80),
+              tintColor: tokens.accent,
             ),
             onTap: widget.onSettings,
           ),
@@ -468,18 +581,21 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       final children = orderedChildren(book.name);
       final hasChildren = children.isNotEmpty;
 
+      final bookAccent = Color.lerp(
+        desktopBookColor(book),
+        PaperPalette.of(context).ink,
+        .18,
+      )!;
       final navItem = _NavigationItem(
         key: interactive ? ValueKey('directory-book-${book.name}') : null,
         label: book.title,
         tooltip: book.name.replaceAll('/', ' › '),
-        icon: Icon(
-          Icons.book_outlined,
-          size: 16.5,
-          color: Color.lerp(
-            desktopBookColor(book),
-            PaperPalette.of(context).ink,
-            .18,
-          ),
+        icon: PureSidebarIcon(
+          PureSidebarIconKind.bookFolder,
+          size: 17.0,
+          selected: library.notebook == book.name && library.query.isEmpty,
+          color: bookAccent,
+          tintColor: desktopBookColor(book),
         ),
         selected: library.notebook == book.name && library.query.isEmpty,
         indent: depth.clamp(0, 4) * 13.0,

@@ -795,6 +795,7 @@ class MindMapDocument {
     required this.updatedAt,
     this.version = currentVersion,
     this.revision,
+    this.priorRevisions = const [],
     this.extra = const {},
   });
 
@@ -815,6 +816,7 @@ class MindMapDocument {
   final String createdAt;
   final String updatedAt;
   final String? revision;
+  final List<String> priorRevisions;
   final Map<String, dynamic> extra;
 
   bool get isTrashed =>
@@ -887,6 +889,7 @@ class MindMapDocument {
     String? createdAt,
     String? updatedAt,
     String? revision,
+    List<String>? priorRevisions,
     Map<String, dynamic>? extra,
   }) {
     var nextExtra = extra ?? this.extra;
@@ -914,6 +917,9 @@ class MindMapDocument {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       revision: revision ?? this.revision,
+      priorRevisions: priorRevisions != null
+          ? List.unmodifiable(priorRevisions)
+          : this.priorRevisions,
       extra: nextExtra,
     );
   }
@@ -1037,6 +1043,8 @@ class MindMapDocument {
       if (starred) 'starred': true,
       if (trashedByTrashId != null && trashedByTrashId!.isNotEmpty)
         'trashedByTrashId': trashedByTrashId,
+      if (priorRevisions.isNotEmpty)
+        'priorRevisions': priorRevisions.take(16).toList(),
       'createdAt': createdAt,
       'updatedAt': updatedAt,
     };
@@ -1069,6 +1077,7 @@ class MindMapDocument {
       'summaries',
       'starred',
       'trashedByTrashId',
+      'priorRevisions',
       'createdAt',
       'updatedAt',
     };
@@ -1099,6 +1108,16 @@ class MindMapDocument {
         if (parsed != null) summaries.add(parsed);
       }
     }
+    final priorRevisions = <String>[];
+    if (raw['priorRevisions'] is List) {
+      for (final item in raw['priorRevisions'] as List) {
+        if (item is String && item.trim().isNotEmpty) {
+          final h = item.trim();
+          if (!priorRevisions.contains(h)) priorRevisions.add(h);
+          if (priorRevisions.length >= 16) break;
+        }
+      }
+    }
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final doc = MindMapDocument(
       version: version,
@@ -1121,6 +1140,7 @@ class MindMapDocument {
           ? raw['updatedAt'] as String
           : nowIso,
       revision: revision ?? sha256Text(text),
+      priorRevisions: List.unmodifiable(priorRevisions),
       extra: extra,
     );
     doc.validate();

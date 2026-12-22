@@ -72,6 +72,7 @@ class _EditorViewState extends State<EditorView> {
   var _editorTheme = 'light';
   var _pendingThemeSync = false;
   var _themeSyncScheduled = false;
+  var _lastAndroidHasSelection = false;
   String? _failedDetail;
 
   static String _parseThemeFromUrl(String url) =>
@@ -288,6 +289,16 @@ class _EditorViewState extends State<EditorView> {
     // Do not issue asynchronous loadHtmlString/setNavigationDelegate calls
     // after dispose: Android WebViewPlatformView is already tearing down and
     // mutating a destroying WebView races with Chromium native teardown.
+    if (Platform.isAndroid) {
+      unawaited(
+        _systemChannel
+            .invokeMethod<void>('setWebViewSelectionMenuGuard', {
+              'enabled': false,
+              'hasSelection': false,
+            })
+            .catchError((Object _) {}),
+      );
+    }
     _mobile = null;
     super.dispose();
   }
@@ -356,6 +367,16 @@ class _EditorViewState extends State<EditorView> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && identical(_mobile, controller)) {
         _installAndroidCrashGuard();
+        if (Platform.isAndroid) {
+          unawaited(
+            _systemChannel
+                .invokeMethod<void>('setWebViewSelectionMenuGuard', {
+                  'enabled': true,
+                  'hasSelection': false,
+                })
+                .catchError((Object _) {}),
+          );
+        }
       }
     });
   }
@@ -440,6 +461,19 @@ class _EditorViewState extends State<EditorView> {
     if (map['type'] == 'ready') {
       widget.handle.ready = true;
       unawaited(_syncLanguage());
+    } else if (map['type'] == 'state' && Platform.isAndroid) {
+      final hasSel = '${map['selection'] ?? ''}'.trim().isNotEmpty;
+      if (_lastAndroidHasSelection != hasSel) {
+        _lastAndroidHasSelection = hasSel;
+        unawaited(
+          _systemChannel
+              .invokeMethod<void>('setWebViewSelectionMenuGuard', {
+                'enabled': true,
+                'hasSelection': hasSel,
+              })
+              .catchError((Object _) {}),
+        );
+      }
     }
     widget.onMessage(EditorMessage('${map['type']}', map));
   }

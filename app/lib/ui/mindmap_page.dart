@@ -10,6 +10,7 @@ import '../l10n/app_text.dart';
 import '../l10n/ui_text.dart';
 import '../mindmap/mindmap_ai_codec.dart';
 import '../mindmap/mindmap_models.dart';
+import '../mindmap/mindmap_store.dart';
 import '../pdf/pdf_reader_page.dart';
 import '../state/app_host.dart';
 import '../state/library_controller.dart';
@@ -59,11 +60,16 @@ class _MindMapPageState extends State<MindMapPage> {
   Future<void>? _saving;
   bool _editing = false;
   bool _exiting = false;
+  bool _conflictPending = false;
+  bool _conflictDialogOpen = false;
+  bool _pendingExternalReload = false;
   bool _modifiedInSession = false;
   bool _deletedInSession = false;
   bool _mirrorExitNotified = false;
   bool _centeredOnce = false;
   Timer? _saveTimer;
+
+  String get _sessionMapPath => MindMapStore.path(_doc.id);
 
   // Outline mode controllers & focus nodes keyed by nodeId
   final Map<String, TextEditingController> _outlineControllers = {};
@@ -75,6 +81,50 @@ class _MindMapPageState extends State<MindMapPage> {
     _doc = widget.initialDocument;
     _selectedNodeId = _doc.root.id;
     _layout = MindMapTreeLayout.compute(_doc);
+    _bindSession();
+  }
+
+  void _bindSession() {
+    final session = widget.host.session;
+    session.title = _doc.title;
+    session.activeEditingPath = _sessionMapPath;
+    session.hasUnsavedChanges = () =>
+        _dirty || _saving != null || _editing || _conflictPending;
+    session.reloadFromDiskIfClean = (changedPaths) async {
+      if (!mounted || _deletedInSession || _conflictPending) return;
+      if (!changedPaths.contains(_sessionMapPath)) return;
+      if (_dirty || _saving != null || _editing) {
+        _pendingExternalReload = true;
+        return;
+      }
+      await _reloadFromDiskNow();
+    };
+  }
+
+  void _unbindSession() {
+    final session = widget.host.session;
+    if (session.activeEditingPath == _sessionMapPath) {
+      session.clear();
+    }
+  }
+
+  Future<void> _reloadFromDiskNow() async {
+    if (!mounted || _deletedInSession) return;
+    _pendingExternalReload = false;
+    try {
+      final latest = await widget.library.mindMapStore.read(_doc.id);
+      if (!mounted || latest == null || _dirty || _saving != null) return;
+      if (latest.revision == _doc.revision) return;
+      setState(() {
+        _doc = latest;
+        _layout = MindMapTreeLayout.compute(_doc);
+        if (_selectedNodeId != null &&
+            _doc.root.findNode(_selectedNodeId!) == null) {
+          _selectedNodeId = _doc.root.id;
+        }
+      });
+      widget.host.session.title = _doc.title;
+    } catch (_) {}
   }
 
   void _notifyMirrorOnExit() {
@@ -90,6 +140,7 @@ class _MindMapPageState extends State<MindMapPage> {
 
   @override
   void dispose() {
+    _unbindSession();
     _notifyMirrorOnExit();
     _saveTimer?.cancel();
     _transformController.dispose();
@@ -128,37 +179,184 @@ class _MindMapPageState extends State<MindMapPage> {
   }
 
   void _scheduleSave() {
+    if (_conflictPending) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 350), () {
       unawaited(_persistNow());
     });
   }
 
-  Future<void> _persistNow() {
+  Future<void> _persistNow({bool force = false}) {
     _saveTimer?.cancel();
-    return _saving ??= _flushChanges().whenComplete(() => _saving = null);
+    if (_saving != null) {
+      if (!force) return _saving!;
+      return _saving!.then((_) => _persistNow(force: true));
+    }
+    return _saving = _flushChanges(forceFirst: force)
+        .whenComplete(() => _saving = null);
   }
 
-  Future<void> _flushChanges() async {
+  static String _canonicalMindMapContent(MindMapDocument doc) => doc
+      .pruned()
+      .copyWith(
+        createdAt: '',
+        updatedAt: '',
+        priorRevisions: const [],
+      )
+      .encode();
+
+  Future<void> _flushChanges({bool forceFirst = false}) async {
+    var forceNext = forceFirst;
     try {
       while (_dirty && !_deletedInSession) {
         final snapshot = _doc;
-        final saved = await widget.library.mindMapStore.save(snapshot);
+        final saved = await widget.library.mindMapStore.save(
+          snapshot,
+          force: forceNext,
+        );
+        forceNext = false;
+        _conflictPending = false;
         _modifiedInSession = true;
         if (_deletedInSession) return;
         // A new child or rename may have arrived while storage was busy.
-        // Carry only the revision forward, then write the newer tree.
+        // Carry only the revision & prior history forward, then write the newer tree.
         if (!identical(_doc, snapshot)) {
-          _doc = _doc.copyWith(revision: saved.revision);
+          _doc = _doc.copyWith(
+            revision: saved.revision,
+            priorRevisions: saved.priorRevisions,
+          );
           continue;
         }
         _doc = saved;
         _dirty = false;
+        widget.host.session.title = _doc.title;
         if (mounted) setState(() {});
         unawaited(widget.library.refresh());
       }
+      if (!_dirty && _pendingExternalReload && !_editing) {
+        await _reloadFromDiskNow();
+      }
+    } on MindMapSaveConflictError {
+      if (_deletedInSession) return;
+      // Check if disk actually holds identical logical content (e.g. self-replayed save)
+      // or a strict ancestor of our current edits from the same sync race.
+      try {
+        final diskDoc = await widget.library.mindMapStore.read(_doc.id);
+        if (diskDoc != null && diskDoc.revision != null) {
+          final sameContent =
+              _canonicalMindMapContent(diskDoc) ==
+              _canonicalMindMapContent(_doc);
+          final diskIsOurAncestor =
+              diskDoc.revision == _doc.revision ||
+              _doc.priorRevisions.contains(diskDoc.revision);
+          if (sameContent) {
+            _doc = _doc.copyWith(
+              revision: diskDoc.revision,
+              priorRevisions: diskDoc.priorRevisions,
+            );
+            _dirty = false;
+            _conflictPending = false;
+            if (mounted) setState(() {});
+            return;
+          }
+          if (diskIsOurAncestor) {
+            // Disk reverted to an earlier revision of our own chain; rebase revision
+            // and safely write our newer edits without nagging the user.
+            _doc = _doc.copyWith(
+              revision: diskDoc.revision,
+              priorRevisions: diskDoc.priorRevisions,
+            );
+            final saved = await widget.library.mindMapStore.save(_doc);
+            _modifiedInSession = true;
+            _doc = saved;
+            _dirty = false;
+            _conflictPending = false;
+            if (mounted) setState(() {});
+            unawaited(widget.library.refresh());
+            return;
+          }
+        }
+      } catch (_) {}
+      _conflictPending = true;
+      _saveTimer?.cancel();
+      if (mounted) {
+        setState(() {});
+        unawaited(_resolveMindMapConflict());
+      }
     } catch (error) {
       if (mounted) _toast('$error');
+    }
+  }
+
+  Future<void> _resolveMindMapConflict() async {
+    if (!mounted || _conflictDialogOpen) return;
+    _conflictDialogOpen = true;
+    final chinese = Localizations.localeOf(context).languageCode == 'zh';
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          key: const ValueKey('mindmap-conflict-dialog'),
+          title: Text(
+            chinese ? '脑图已在别处更新' : 'Mind Map Changed Elsewhere',
+          ),
+          content: Text(
+            chinese
+                ? '检测到磁盘上的脑图文件已发生变化。请选择保留您的当前编辑、另存为新脑图，或重新加载最新磁盘版本。'
+                : 'This mind map changed on disk. Keep your edits, save a copy, or reload the latest version from disk.',
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('mindmap-conflict-disk'),
+              onPressed: () => Navigator.pop(ctx, 'disk'),
+              child: Text(chinese ? '使用磁盘版本' : 'Use Disk Version'),
+            ),
+            TextButton(
+              key: const ValueKey('mindmap-conflict-copy'),
+              onPressed: () => Navigator.pop(ctx, 'copy'),
+              child: Text(chinese ? '另存为新脑图' : 'Save Copy'),
+            ),
+            FilledButton(
+              key: const ValueKey('mindmap-conflict-mine'),
+              onPressed: () => Navigator.pop(ctx, 'mine'),
+              child: Text(chinese ? '保留我的修改' : 'Keep My Edits'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'mine') {
+        _conflictPending = false;
+        _dirty = true;
+        await _persistNow(force: true);
+      } else if (choice == 'copy') {
+        final copyTitle = '${_doc.title}（副本）';
+        final created = await widget.library.createMindMap(
+          title: copyTitle,
+          bookPath: _doc.bookPath,
+          initialRoot: _doc.root,
+          crossLinks: _doc.crossLinks,
+          summaries: _doc.summaries,
+        );
+        if (_doc.layoutMode != MindMapLayoutMode.right) {
+          await widget.library.saveMindMap(
+            created.copyWith(layoutMode: _doc.layoutMode),
+          );
+        }
+        _conflictPending = false;
+        _dirty = false;
+        await _reloadFromDiskNow();
+        if (mounted) {
+          _toast(chinese ? '已另存当前修改为新脑图副本' : 'Saved your edits as a new copy');
+        }
+      } else if (choice == 'disk') {
+        _conflictPending = false;
+        _dirty = false;
+        await _reloadFromDiskNow();
+      }
+    } finally {
+      _conflictDialogOpen = false;
     }
   }
 
@@ -1141,14 +1339,20 @@ class _MindMapPageState extends State<MindMapPage> {
         : null;
 
     return PopScope(
-      canPop: !_dirty && !_editing,
+      canPop: !_dirty && !_editing && !_conflictPending,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop || _exiting) return;
         _exiting = true;
         _canvasKey.currentState?.commitInlineEdit();
-        await _persistNow();
+        if (_conflictPending) {
+          await _resolveMindMapConflict();
+        } else {
+          await _persistNow();
+        }
         _exiting = false;
-        if (context.mounted && !_dirty && !_editing) Navigator.pop(context);
+        if (context.mounted && !_dirty && !_editing && !_conflictPending) {
+          Navigator.pop(context);
+        }
       },
       child: Scaffold(
         backgroundColor: paper.canvas,
@@ -1430,7 +1634,12 @@ class _MindMapPageState extends State<MindMapPage> {
                 onViewportChanged: () {},
                 onSelectNode: _onSelectNode,
                 onToggleMultiSelectNode: _onToggleMultiSelect,
-                onEditingChanged: (value) => setState(() => _editing = value),
+                onEditingChanged: (value) {
+                  setState(() => _editing = value);
+                  if (!value && !_dirty && _pendingExternalReload) {
+                    unawaited(_reloadFromDiskNow());
+                  }
+                },
                 onRenameNode: (id, nextTitle) {
                   final updatedRoot = _doc.root.updateById(
                     id,

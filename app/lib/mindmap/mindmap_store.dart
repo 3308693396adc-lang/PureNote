@@ -4,6 +4,12 @@ import '../vault/vault_changes.dart';
 import '../vault/vault_fs.dart';
 import 'mindmap_models.dart';
 
+class MindMapSaveConflictError extends StateError {
+  MindMapSaveConflictError([
+    super.message = 'Mind map was changed elsewhere. Reopen it before saving.',
+  ]);
+}
+
 class MindMapSnapshot {
   const MindMapSnapshot(this.maps, this.issues);
 
@@ -200,21 +206,48 @@ class MindMapStore {
     return decodeFile(relative, text);
   });
 
-  Future<MindMapDocument> save(MindMapDocument doc) => _serial(() async {
-    doc.validate();
-    await fs.ensureDir(directory);
-    final relative = path(doc.id);
-    await _checkRevision(doc.revision, relative);
-    final pruned = doc.pruned().copyWith(
-      bookPath: normalizeVaultRelative(doc.bookPath),
-      updatedAt: DateTime.now().toUtc().toIso8601String(),
-    );
-    final text = pruned.encode();
-    await fs.writeStringAtomic(relative, text);
-    _invalidate(doc.id);
-    VaultChanges.bump(fs);
-    return decodeFile(relative, text);
-  });
+  static List<String> _appendPriorRevision(
+    List<String> existing,
+    String? latestHash,
+  ) {
+    final out = <String>[];
+    if (latestHash != null && latestHash.isNotEmpty) {
+      out.add(latestHash);
+    }
+    for (final item in existing) {
+      if (item.isNotEmpty && !out.contains(item)) {
+        out.add(item);
+        if (out.length >= 16) break;
+      }
+    }
+    return out;
+  }
+
+  Future<MindMapDocument> save(MindMapDocument doc, {bool force = false}) =>
+      _serial(() async {
+        doc.validate();
+        await fs.ensureDir(directory);
+        final relative = path(doc.id);
+        final diskHash = await _checkRevision(
+          doc.revision,
+          relative,
+          force: force,
+        );
+        final nextPriors = _appendPriorRevision(
+          doc.priorRevisions,
+          diskHash ?? doc.revision,
+        );
+        final pruned = doc.pruned().copyWith(
+          bookPath: normalizeVaultRelative(doc.bookPath),
+          updatedAt: DateTime.now().toUtc().toIso8601String(),
+          priorRevisions: nextPriors,
+        );
+        final text = pruned.encode();
+        await fs.writeStringAtomic(relative, text);
+        _invalidate(doc.id);
+        VaultChanges.bump(fs);
+        return decodeFile(relative, text);
+      });
 
   Future<void> delete(MindMapDocument doc) => _serial(() async {
     final relative = path(doc.id);
@@ -329,17 +362,22 @@ class MindMapStore {
     if (mutated) VaultChanges.bump(fs);
   });
 
-  Future<void> _checkRevision(String? revision, String relative) async {
+  Future<String?> _checkRevision(
+    String? revision,
+    String relative, {
+    bool force = false,
+  }) async {
     final exists = await fs.exists(relative);
-    if (!exists && revision == null) return;
+    if (!exists && (revision == null || force)) return null;
     if (exists) {
       final text = await fs.readString(relative);
       // Protect future-version or corrupt files from ever being overwritten/deleted.
       decodeFile(relative, text);
-      if (revision != null && sha256Text(text) == revision) return;
+      final currentHash = sha256Text(text);
+      if (force || (revision != null && currentHash == revision)) {
+        return currentHash;
+      }
     }
-    throw StateError(
-      'Mind map was changed elsewhere. Reopen it before saving.',
-    );
+    throw MindMapSaveConflictError();
   }
 }

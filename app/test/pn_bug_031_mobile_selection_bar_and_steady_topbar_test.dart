@@ -144,10 +144,10 @@ void main() {
           'lib/ui/note_editor_page.dart',
         ).readAsStringSync();
         expect(notePageSrc.contains('final androidSelection ='), isFalse);
-        expect(notePageSrc, contains("ValueKey('selection-color-btn')"));
-        expect(notePageSrc, contains("ValueKey('selection-highlight-btn')"));
-        expect(notePageSrc, contains("ValueKey('selection-annotate-btn')"));
-        expect(notePageSrc, contains("ValueKey('selection-translate-btn')"));
+        expect(notePageSrc.contains('floating-selection-capsule'), isFalse);
+        expect(editorJs, contains('openTouchSelectionMenuNow()'));
+        expect(editorJs, contains('openUnifiedSelectionMenu('));
+        expect(editorJs, contains('showShortcuts: false'));
         expect(
           notePageSrc,
           contains(

@@ -39,6 +39,8 @@ let lastScrollY = 0
 let scrollRaf = null
 let annotationsEnabled = true
 let contextMenuEnabled = true
+let touchSelectionTimer = null
+let touchPointerActive = false
 let commentPreviews = Object.create(null)
 let pointerSelecting = false
 let bubbleRaf = null
@@ -871,84 +873,81 @@ function extractSelectionContext(selection, selectedText) {
   return extractSelectionContextDetails(selection, selectedText).context
 }
 
+function cancelTouchSelectionMenu() {
+  if (touchSelectionTimer !== null) {
+    clearTimeout(touchSelectionTimer)
+    touchSelectionTimer = null
+  }
+}
+
 function updateSelectionBubble() {
   bubbleRaf = null
-  const bubble = document?.getElementById?.('recording-selection-bubble')
-  if (!bubble) return
-  if (pointerSelecting || isCoarsePointer() || isEditorUnfocused()) {
-    hideSelectionBubble()
-    return
-  }
-  const selection = editor.state.selection
-  const info = inspectCommentSelection(selection)
-  if (info.status === 'empty') {
-    hideSelectionBubble()
-    return
-  }
-  const rect = selectionViewportRect(selection)
-  if (!rect || (rect.width === 0 && rect.height === 0)) {
-    hideSelectionBubble()
-    return
-  }
-  const zh = isZhLocale()
-  const annotateBtnEl = document.getElementById('recording-bubble-annotate')
-  const labelEl = document.getElementById('recording-bubble-label')
-  const viewBtnEl = document.getElementById('recording-bubble-view')
-  const viewLabelEl = document.getElementById('recording-bubble-view-label')
-  const dividerEl = document.getElementById('recording-bubble-divider')
-  const translateDividerEl = document.getElementById('recording-bubble-translate-divider')
-  const translateLabelEl = document.getElementById('recording-bubble-translate-label')
-  const colorLabelEl = document.getElementById('recording-bubble-color-label')
-  const highlightLabelEl = document.getElementById('recording-bubble-highlight-label')
-  if (annotateBtnEl) annotateBtnEl.hidden = !annotationsEnabled
-  if (labelEl) labelEl.textContent = zh ? '加批注' : 'Annotate'
-  if (translateLabelEl) translateLabelEl.textContent = zh ? '翻译' : 'Translate'
-  if (colorLabelEl) colorLabelEl.textContent = zh ? '颜色' : 'Color'
-  if (highlightLabelEl) highlightLabelEl.textContent = zh ? '荧光' : 'Highlight'
-  if (translateDividerEl) translateDividerEl.hidden = !annotationsEnabled
-  if (annotationsEnabled && info.status === 'existing' && info.exactIds.length > 0) {
-    activeBubbleCommentId = info.exactIds[0]
-    activeBubbleCommentIds = info.exactIds.slice()
-    if (viewBtnEl) viewBtnEl.hidden = false
-    if (dividerEl) dividerEl.hidden = false
-    if (viewLabelEl) {
-      viewLabelEl.textContent = info.exactIds.length > 1
-        ? (zh ? `查看 (${info.exactIds.length})` : `View (${info.exactIds.length})`)
-        : (zh ? '查看' : 'View')
-    }
-  } else {
-    activeBubbleCommentId = null
-    activeBubbleCommentIds = []
-    if (viewBtnEl) viewBtnEl.hidden = true
-    if (dividerEl) dividerEl.hidden = true
-  }
-  bubble.hidden = false
-  bubbleVisible = true
-  const bw = bubble.offsetWidth || 88
-  const bh = bubble.offsetHeight || 34
-  const vw = window.innerWidth || document.documentElement?.clientWidth || 800
-  const vh = window.innerHeight || document.documentElement?.clientHeight || 600
-  const centerX = rect.left + rect.width / 2
-  const left = Math.max(10, Math.min(vw - bw - 10, Math.round(centerX - bw / 2)))
-  let top = Math.round(rect.top - bh - 8)
-  if (top < 8) {
-    top = Math.min(vh - bh - 8, Math.round(rect.bottom + 8))
-  }
-  bubble.style.left = `${left}px`
-  bubble.style.top = `${Math.max(8, top)}px`
+  // PN-BUG-032: Horizontal selection bubble is retired on both desktop and
+  // mobile. Desktop uses right-click vertical menu; touch/mobile opens the same
+  // vertical menu automatically once the selection settles.
+  hideSelectionBubble()
 }
 
 function scheduleSelectionBubble() {
-  if (pointerSelecting || isCoarsePointer()) {
-    hideSelectionBubble()
+  hideSelectionBubble()
+  if (isTouchOrMobileContext()) {
+    scheduleTouchSelectionMenu()
+  }
+}
+
+function scheduleTouchSelectionMenu(delayMs = 260) {
+  cancelTouchSelectionMenu()
+  if (!isTouchOrMobileContext()) return
+  const selection = editor?.state?.selection
+  if (!selection || selection.empty || isEditorUnfocused()) {
+    hideContextMenu()
+    contextMenuBookmark = null
     return
   }
-  if (bubbleRaf !== null) return
-  if (typeof window.requestAnimationFrame === 'function') {
-    bubbleRaf = window.requestAnimationFrame(updateSelectionBubble)
-  } else {
-    updateSelectionBubble()
+  const selText = editor.state.doc.textBetween(selection.from, selection.to, '\n')
+  if (!selText.trim()) {
+    hideContextMenu()
+    contextMenuBookmark = null
+    return
   }
+  // Hide while the user is actively dragging handles or resizing the selection.
+  hideContextMenu()
+  if (touchPointerActive) return
+  touchSelectionTimer = setTimeout(() => {
+    touchSelectionTimer = null
+    openTouchSelectionMenuNow()
+  }, Math.max(0, delayMs))
+}
+
+function openTouchSelectionMenuNow() {
+  cancelTouchSelectionMenu()
+  if (!isTouchOrMobileContext() || touchPointerActive || isEditorUnfocused()) {
+    return false
+  }
+  const selection = editor?.state?.selection
+  if (!selection || selection.empty) {
+    hideContextMenu()
+    contextMenuBookmark = null
+    return false
+  }
+  const selText = editor.state.doc.textBetween(selection.from, selection.to, '\n')
+  if (!selText.trim()) {
+    hideContextMenu()
+    contextMenuBookmark = null
+    return false
+  }
+  const rect = selectionViewportRect(selection)
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    hideContextMenu()
+    return false
+  }
+  return openUnifiedSelectionMenu({
+    selection,
+    anchorRect: rect,
+    showShortcuts: false,
+    touchMode: true,
+    target: null,
+  })
 }
 
 function showCommentTooltip(targetEl, ids) {
@@ -2292,11 +2291,13 @@ window.recordingEditor = {
   },
   setContextMenuEnabled(enabled) {
     contextMenuEnabled = Boolean(enabled)
-    if (!contextMenuEnabled) {
-      hideContextMenu()
-      contextMenuBookmark = null
-    }
+    cancelTouchSelectionMenu()
+    hideContextMenu()
+    contextMenuBookmark = null
     return contextMenuEnabled
+  },
+  openTouchSelectionMenuNow() {
+    return openTouchSelectionMenuNow()
   },
   setCommentPreviews(map) {
     commentPreviews = Object.create(null)
@@ -2350,6 +2351,7 @@ window.recordingEditor = {
     return { text, context: details.context, markedContext: details.markedContext, prefix, suffix }
   },
   dismissSelectionChrome() {
+    cancelTouchSelectionMenu()
     hideSelectionBubble()
     hideCommentTooltip()
     hideContextMenu()
@@ -3042,49 +3044,18 @@ function isPointInsideSelection(selection, clientX, clientY) {
   return true
 }
 
-function handleEditorContextMenu(event) {
-  if (isTouchOrMobileContext(event)) {
-    hideContextMenu()
-    return
-  }
-  const target = event.target
-  if (target?.closest?.('.recording-image-block, img[data-vault-src], .mini-map, .map-viewer')) {
-    return
-  }
-  event.preventDefault()
-  event.stopPropagation()
+function openUnifiedSelectionMenu({
+  selection,
+  x,
+  y,
+  anchorRect = null,
+  showShortcuts = true,
+  touchMode = false,
+  target = null,
+}) {
   hideSelectionBubble()
   hideCommentTooltip()
   hideImageActionPopover()
-  setEditorBlurred(false)
-
-  let selection = editor.state.selection
-  if (selection.empty) {
-    const cached = cachedFormatSelection()
-    if (cached && !cached.empty) selection = cached
-  }
-  const hasCoords = typeof event.clientX === 'number' && typeof event.clientY === 'number' && (event.clientX !== 0 || event.clientY !== 0)
-  if (selection.empty) {
-    if (hasCoords) {
-      try {
-        const hit = editor.view.posAtCoords?.({ left: event.clientX, top: event.clientY })
-        if (hit && typeof hit.pos === 'number') {
-          const next = Selection.near(editor.state.doc.resolve(hit.pos))
-          editor.view.dispatch(editor.state.tr.setSelection(next))
-          selection = editor.state.selection
-        }
-      } catch {}
-    }
-  } else if (hasCoords && !isPointInsideSelection(selection, event.clientX, event.clientY)) {
-    try {
-      const hit = editor.view.posAtCoords?.({ left: event.clientX, top: event.clientY })
-      if (hit && typeof hit.pos === 'number') {
-        const next = Selection.near(editor.state.doc.resolve(hit.pos))
-        editor.view.dispatch(editor.state.tr.setSelection(next))
-        selection = editor.state.selection
-      }
-    } catch {}
-  }
 
   const selText = selection.empty ? '' : editor.state.doc.textBetween(selection.from, selection.to, '\n')
   const hasSelection = Boolean(!selection.empty && selText.trim())
@@ -3197,6 +3168,9 @@ function handleEditorContextMenu(event) {
     if (!copied && text) {
       post({ type: 'clipboard-copy', text })
     }
+    if (touchMode) {
+      window.recordingEditor.dismissSelectionChrome()
+    }
   }
 
   const runCut = () => {
@@ -3221,12 +3195,16 @@ function handleEditorContextMenu(event) {
     }
   }
 
-  showContextMenu({
-    x: event.clientX,
-    y: event.clientY,
+  return showContextMenu({
+    x,
+    y,
+    anchorRect,
+    showShortcuts,
+    touchMode,
     ariaLabel: zh ? '编辑菜单' : 'Edit menu',
     items,
     onAction(actionId) {
+      cancelTouchSelectionMenu()
       if (actionId === 'annotate') {
         const sel = resolveContextMenuSelection()
         if (sel && !sel.empty) {
@@ -3282,10 +3260,66 @@ function handleEditorContextMenu(event) {
         setEditorBlurred(false)
         editor.commands.focus()
         editor.commands.selectAll()
-        scheduleSelectionBubble()
+        if (touchMode) {
+          scheduleTouchSelectionMenu(120)
+        }
         post(state())
       }
     },
+  })
+}
+
+function handleEditorContextMenu(event) {
+  if (isTouchOrMobileContext(event)) {
+    // Never preventDefault on touch/mobile so Android/iOS native long-press
+    // word selection and dual teardrop drag handles stay 100% intact.
+    cancelTouchSelectionMenu()
+    hideContextMenu()
+    return
+  }
+  const target = event.target
+  if (target?.closest?.('.recording-image-block, img[data-vault-src], .mini-map, .map-viewer')) {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  setEditorBlurred(false)
+
+  let selection = editor.state.selection
+  if (selection.empty) {
+    const cached = cachedFormatSelection()
+    if (cached && !cached.empty) selection = cached
+  }
+  const hasCoords = typeof event.clientX === 'number' && typeof event.clientY === 'number' && (event.clientX !== 0 || event.clientY !== 0)
+  if (selection.empty) {
+    if (hasCoords) {
+      try {
+        const hit = editor.view.posAtCoords?.({ left: event.clientX, top: event.clientY })
+        if (hit && typeof hit.pos === 'number') {
+          const next = Selection.near(editor.state.doc.resolve(hit.pos))
+          editor.view.dispatch(editor.state.tr.setSelection(next))
+          selection = editor.state.selection
+        }
+      } catch {}
+    }
+  } else if (hasCoords && !isPointInsideSelection(selection, event.clientX, event.clientY)) {
+    try {
+      const hit = editor.view.posAtCoords?.({ left: event.clientX, top: event.clientY })
+      if (hit && typeof hit.pos === 'number') {
+        const next = Selection.near(editor.state.doc.resolve(hit.pos))
+        editor.view.dispatch(editor.state.tr.setSelection(next))
+        selection = editor.state.selection
+      }
+    } catch {}
+  }
+
+  openUnifiedSelectionMenu({
+    selection,
+    x: event.clientX,
+    y: event.clientY,
+    showShortcuts: true,
+    touchMode: false,
+    target,
   })
 }
 
@@ -3330,7 +3364,33 @@ if (editorHostEl) {
 window.addEventListener('pointerup', () => {
   if (!pointerSelecting) return
   pointerSelecting = false
-  setTimeout(() => scheduleSelectionBubble(), 0)
+  if (isTouchOrMobileContext()) {
+    scheduleTouchSelectionMenu(220)
+  }
+})
+
+document.addEventListener('touchstart', (event) => {
+  const menuEl = document.getElementById('recording-context-menu')
+  if (menuEl && menuEl.contains(event.target)) return
+  touchPointerActive = true
+  cancelTouchSelectionMenu()
+  if (isTouchOrMobileContext()) hideContextMenu()
+}, { passive: true, capture: true })
+
+const onTouchEndOrCancel = () => {
+  if (!touchPointerActive) return
+  touchPointerActive = false
+  if (isTouchOrMobileContext()) {
+    scheduleTouchSelectionMenu(240)
+  }
+}
+window.addEventListener('touchend', onTouchEndOrCancel, { passive: true })
+window.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true })
+
+document.addEventListener('selectionchange', () => {
+  if (!isTouchOrMobileContext()) return
+  if (isComposingNow()) return
+  scheduleTouchSelectionMenu(280)
 })
 
 const bubbleBtnEl = document.getElementById('recording-bubble-annotate')
@@ -3454,8 +3514,10 @@ window.addEventListener('blur', () => {
   rememberFormatSelection({ fromBlur: true })
   if (!initialRestoreLock) emitReadingPositionNow()
   setEditorBlurred(true)
+  cancelTouchSelectionMenu()
   hideSelectionBubble()
   hideCommentTooltip()
+  hideContextMenu()
   post({ type: 'focus-change', focused: false })
 })
 
