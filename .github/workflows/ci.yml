@@ -1,0 +1,117 @@
+name: PureNote CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOVERNANCE_REPO: ${{ vars.GOVERNANCE_REPO || '' }}
+
+jobs:
+  gate-hygiene:
+    name: gate-hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check tracked files & Gradle signing gate
+        run: |
+          python -c "
+          import subprocess, sys, pathlib
+          tracked = subprocess.check_output(['git', 'ls-files']).decode().splitlines()
+          bad = [f for f in tracked if f.endswith(('.jks','.keystore','.p12','.pfx','.pem','.key','.dpapi','.db','.sqlite','.apk','.gguf'))]
+          if bad:
+              print('SENSITIVE TRACKED:', bad); sys.exit(1)
+          print('PureNote hygiene OK')
+          "
+
+  gate-test-integrity:
+    name: gate-test-integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify no masked disconnected tests or unapproved skips
+        run: |
+          python -c "
+          import pathlib, re, sys
+          for p in pathlib.Path('app/test').rglob('*_test.dart'):
+              txt = p.read_text(encoding='utf-8')
+              if re.search(r'//\s*ignore.*(?:unused_local_variable|unused_field|dead_code)', txt):
+                  print('MASKED TEST:', p); sys.exit(1)
+              skips = re.findall(r'\bskip\s*:', txt)
+              allowed = 2 if p.name == 'offline_asr_integration_test.dart' else 0
+              if len(skips) > allowed:
+                  print('UNAPPROVED SKIP:', p, len(skips)); sys.exit(1)
+          print('PureNote test integrity OK')
+          "
+
+  gate-compile-and-unit:
+    name: gate-compile-and-unit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Python release guard tests
+        run: python -m unittest discover -s tool -p "test_*.py"
+      - name: Install editor dependencies
+        working-directory: app/editor_web
+        run: npm ci
+      - name: Node editor_web tests
+        working-directory: app/editor_web
+        run: npm test
+      - name: Go tsnet_bridge tests
+        working-directory: native/tsnet_bridge
+        run: go test ./...
+      - name: Flutter analyze & unit tests
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --no-pub
+          flutter test --no-pub --timeout 60s
+
+  gate-sync-contract-golden:
+    name: gate-sync-contract-golden
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout governance repo for Golden Fixtures
+        if: env.GOVERNANCE_REPO != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GOVERNANCE_REPO }}
+          token: ${{ secrets.GOVERNANCE_READ_TOKEN }}
+          path: .governance
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Run PureNote Golden Contract Consumer Tests
+        if: env.GOVERNANCE_REPO != ''
+        working-directory: app
+        env:
+          PURE_SERIES_GOLDEN_DIR: ${{ github.workspace }}\.governance\contracts\golden_fixtures
+        run: |
+          flutter pub get
+          flutter test --no-pub --timeout 60s test/pure_series_contract_golden_test.dart

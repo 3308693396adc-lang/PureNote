@@ -1,0 +1,1285 @@
+{
+  "last_allocated": 211,
+  "builds": [
+    {
+      "version": "1.0.0",
+      "code": 1,
+      "status": "historical"
+    },
+    {
+      "version": "1.0.1",
+      "code": 2,
+      "status": "historical"
+    },
+    {
+      "version": "1.0.2",
+      "code": 3,
+      "status": "historical"
+    },
+    {
+      "version": "1.0.3",
+      "code": 4,
+      "status": "reserved_candidate",
+      "utc": "2026-11-03T23:46:56.052204+00:00"
+    },
+    {
+      "version": "1.0.3",
+      "code": 5,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T00:02:07.205360+00:00"
+    },
+    {
+      "version": "1.0.4",
+      "code": 6,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T01:06:27.864270+00:00"
+    },
+    {
+      "version": "1.0.4",
+      "code": 7,
+      "status": "failed_static_analysis",
+      "utc": "2026-11-04T01:26:34.342247+00:00",
+      "reason": "One test-file curly-brace lint; no binaries built; number consumed"
+    },
+    {
+      "version": "1.0.4",
+      "code": 8,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T01:29:20.690263+00:00"
+    },
+    {
+      "version": "1.0.5",
+      "code": 9,
+      "status": "failed_payload_check",
+      "utc": "2026-11-04T05:14:53.905664+00:00",
+      "reason": "Two declared record_web JS assets not yet allowlisted; number consumed, pilot binaries retained only for QA."
+    },
+    {
+      "version": "1.0.5",
+      "code": 10,
+      "status": "rejected_android_recovery_qa",
+      "utc": "2026-11-04T05:33:08.678293+00:00",
+      "reason": "Android interrupted recorder leaves a zero-filled 44-byte header; raw original preserved. Fixed in next build with staged recovery and PCM verification."
+    },
+    {
+      "version": "1.0.5",
+      "code": 11,
+      "status": "superseded_buffer_safety_review",
+      "utc": "2026-11-04T05:57:47.449373+00:00",
+      "reason": "Static review found capture stop-buffer could cross the external import duration cap. Separate captured-data archival policy; retain all frames, regression tests use 30:01 PCM WAV."
+    },
+    {
+      "version": "1.0.5",
+      "code": 12,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T06:32:57.845656+00:00"
+    },
+    {
+      "version": "1.1.0",
+      "code": 13,
+      "status": "rejected_runtime",
+      "utc": "2026-11-04T10:50:51.610903+00:00"
+    },
+    {
+      "version": "1.1.0",
+      "code": 14,
+      "status": "rejected_runtime",
+      "utc": "2026-11-04T10:59:55.800888+00:00"
+    },
+    {
+      "version": "1.1.0",
+      "code": 15,
+      "status": "candidate_not_accepted",
+      "utc": "2026-11-04T11:15:48.666389+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 16,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T14:27:06.854806+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 17,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T14:58:15.972655+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 18,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T16:01:41.551335+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 19,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T16:05:05.561540+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 20,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T16:13:23.426262+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 21,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T16:27:00.298109+00:00"
+    },
+    {
+      "version": "1.2.0",
+      "code": 22,
+      "status": "reserved_candidate",
+      "utc": "2026-11-04T23:58:45.008649+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 23,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T12:48:48.551780+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 24,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T13:10:27.677005+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 25,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T13:11:29.675542+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 26,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T13:13:36.189941+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 27,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T13:58:52.988312+00:00"
+    },
+    {
+      "version": "1.3.0",
+      "code": 28,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T14:09:01.690892+00:00"
+    },
+    {
+      "version": "1.4.0",
+      "code": 29,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T15:45:45.761495+00:00"
+    },
+    {
+      "version": "1.4.0",
+      "code": 30,
+      "status": "reserved_candidate",
+      "utc": "2026-11-05T16:02:16.150979+00:00"
+    },
+    {
+      "version": "1.4.1",
+      "code": 31,
+      "status": "failed_test",
+      "utc": "2026-11-06T07:41:30.282261+00:00",
+      "acceptance_note": "Existing chat reopen timing test failed under full suite load"
+    },
+    {
+      "version": "1.4.1",
+      "code": 32,
+      "status": "failed_payload_validation",
+      "utc": "2026-11-06T07:45:38.129093+00:00",
+      "acceptance_note": "Baseline PDF OOM reproduced; phase2 Windows payload manifest incomplete"
+    },
+    {
+      "version": "1.4.1",
+      "code": 33,
+      "status": "superseded_candidate",
+      "utc": "2026-11-06T08:23:30.365809+00:00",
+      "acceptance_note": "Replaced after Android native selection focus and toolbar checks"
+    },
+    {
+      "version": "1.4.1",
+      "code": 34,
+      "status": "superseded_candidate",
+      "utc": "2026-11-06T09:00:07.372917+00:00",
+      "acceptance_note": "Replaced after native edge-back gesture intercepted crop handle"
+    },
+    {
+      "version": "1.4.1",
+      "code": 35,
+      "status": "superseded_candidate",
+      "utc": "2026-11-06T09:13:41.442215+00:00",
+      "acceptance_note": "Replaced to move Android selection tools above native floating toolbar"
+    },
+    {
+      "version": "1.4.1",
+      "code": 36,
+      "status": "superseded_candidate",
+      "utc": "2026-11-06T09:25:57.778040+00:00",
+      "acceptance_note": "Replaced after responsive layout recreated native editor and showed empty content until reopen"
+    },
+    {
+      "version": "1.4.1",
+      "code": 37,
+      "status": "candidate_not_accepted",
+      "utc": "2026-11-06T13:04:59.762292+00:00",
+      "acceptance_note": "Emulator and Windows evidence collected; physical-device and prior manual gates pending"
+    },
+    {
+      "version": "1.4.2",
+      "code": 38,
+      "status": "intermediate_superseded",
+      "utc": "2026-11-06T14:06:22.411187+00:00",
+      "acceptance_note": "Retained intermediate packages and native evidence; final candidate is build43"
+    },
+    {
+      "version": "1.4.2",
+      "code": 39,
+      "status": "intermediate_superseded",
+      "utc": "2026-11-07T00:49:50.116749+00:00",
+      "acceptance_note": "Retained intermediate packages and native evidence; final candidate is build43"
+    },
+    {
+      "version": "1.4.2",
+      "code": 40,
+      "status": "failed_checks",
+      "utc": "2026-11-07T01:13:55.417339+00:00",
+      "acceptance_note": "Stopped after PDF restore drift was found; number remains consumed; no release packages"
+    },
+    {
+      "version": "1.4.2",
+      "code": 41,
+      "status": "intermediate_superseded",
+      "utc": "2026-11-07T01:18:36.750742+00:00",
+      "acceptance_note": "Retained intermediate packages and native evidence; final candidate is build43"
+    },
+    {
+      "version": "1.4.2",
+      "code": 42,
+      "status": "intermediate_superseded",
+      "utc": "2026-11-07T01:40:06.111577+00:00",
+      "acceptance_note": "Retained intermediate packages and native evidence; final candidate is build43"
+    },
+    {
+      "version": "1.4.2",
+      "code": 43,
+      "status": "candidate_not_accepted",
+      "utc": "2026-11-07T05:46:57.124044+00:00",
+      "acceptance_note": "Windows and emulator verification completed; no physical Android acceptance"
+    },
+    {
+      "version": "1.5.0",
+      "code": 44,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T11:16:29.576184+00:00"
+    },
+    {
+      "version": "1.5.0",
+      "code": 45,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T11:30:51.218480+00:00"
+    },
+    {
+      "version": "1.5.0",
+      "code": 46,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T11:36:28.507322+00:00"
+    },
+    {
+      "version": "1.5.0",
+      "code": 47,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T11:44:28.918701+00:00"
+    },
+    {
+      "version": "1.5.0",
+      "code": 48,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T11:56:35.959360+00:00"
+    },
+    {
+      "version": "1.5.0",
+      "code": 49,
+      "status": "reserved_candidate",
+      "utc": "2026-11-07T12:01:16.863842+00:00"
+    },
+    {
+      "version": "1.5.1",
+      "code": 50,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T07:11:41.720468+00:00"
+    },
+    {
+      "version": "1.5.1",
+      "code": 51,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T07:22:50.446967+00:00"
+    },
+    {
+      "version": "1.5.1",
+      "code": 52,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T07:38:31.336469+00:00"
+    },
+    {
+      "version": "1.5.2",
+      "code": 53,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T12:31:31.722621+00:00"
+    },
+    {
+      "version": "1.5.2",
+      "code": 54,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T12:51:19.359961+00:00"
+    },
+    {
+      "version": "1.5.2",
+      "code": 55,
+      "status": "reserved_candidate",
+      "utc": "2026-11-08T13:35:15.056873+00:00"
+    },
+    {
+      "version": "1.6.0",
+      "code": 56,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T05:12:28.621611+00:00"
+    },
+    {
+      "version": "1.6.1",
+      "code": 57,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T06:09:54.363531+00:00"
+    },
+    {
+      "version": "1.6.2",
+      "code": 58,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T07:16:13.989041+00:00"
+    },
+    {
+      "version": "1.6.3",
+      "code": 59,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T10:40:04.000772+00:00"
+    },
+    {
+      "version": "1.6.3",
+      "code": 60,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T11:05:45.527586+00:00"
+    },
+    {
+      "version": "1.6.4",
+      "code": 61,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T12:36:45.303649+00:00"
+    },
+    {
+      "version": "1.6.5",
+      "code": 62,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T14:00:24.701384+00:00"
+    },
+    {
+      "version": "1.6.5",
+      "code": 63,
+      "status": "reserved_candidate",
+      "utc": "2026-11-10T16:30:30.638560+00:00"
+    },
+    {
+      "version": "1.6.6",
+      "code": 64,
+      "status": "reserved_candidate",
+      "utc": "2026-11-11T15:50:24.197062+00:00"
+    },
+    {
+      "version": "1.7.0",
+      "code": 65,
+      "status": "reserved_candidate",
+      "utc": "2026-11-11T22:56:40.001346+00:00"
+    },
+    {
+      "version": "1.7.1",
+      "code": 66,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T03:45:38.655799+00:00"
+    },
+    {
+      "version": "1.7.2",
+      "code": 67,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T06:50:13.691677+00:00"
+    },
+    {
+      "version": "1.7.3",
+      "code": 68,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T09:02:53.181158+00:00"
+    },
+    {
+      "version": "1.7.4",
+      "code": 69,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T10:12:13.609031+00:00"
+    },
+    {
+      "version": "1.7.5",
+      "code": 70,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T14:34:03.652018+00:00"
+    },
+    {
+      "version": "1.7.5",
+      "code": 71,
+      "status": "reserved_candidate",
+      "utc": "2026-11-12T14:51:46.903128+00:00"
+    },
+    {
+      "version": "1.8.0",
+      "code": 72,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T07:01:08.427811+00:00"
+    },
+    {
+      "version": "1.8.1",
+      "code": 73,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T07:36:08.650752+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 74,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T10:31:40.812515+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 75,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T11:43:26.927092+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 76,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T14:21:40.178936+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 77,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T16:06:02.634152+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 78,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T19:42:43.620466+00:00"
+    },
+    {
+      "version": "1.9.0",
+      "code": 79,
+      "status": "reserved_candidate",
+      "utc": "2026-11-13T20:54:13.844411+00:00"
+    },
+    {
+      "version": "1.9.1",
+      "code": 80,
+      "status": "reserved_candidate",
+      "utc": "2026-11-14T09:50:36.204156+00:00"
+    },
+    {
+      "version": "1.9.1",
+      "code": 81,
+      "status": "reserved_candidate",
+      "utc": "2026-11-14T10:25:42.923046+00:00"
+    },
+    {
+      "version": "1.9.1",
+      "code": 82,
+      "status": "reserved_candidate",
+      "utc": "2026-11-14T10:36:47.145473+00:00"
+    },
+    {
+      "version": "1.9.2",
+      "code": 83,
+      "status": "reserved_candidate",
+      "utc": "2026-11-14T15:10:27.161339+00:00"
+    },
+    {
+      "version": "1.9.3",
+      "code": 84,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T07:25:31.052968+00:00"
+    },
+    {
+      "version": "1.9.4",
+      "code": 85,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T09:35:56.710290+00:00"
+    },
+    {
+      "version": "1.9.4",
+      "code": 86,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T09:58:36.040660+00:00"
+    },
+    {
+      "version": "1.9.4",
+      "code": 87,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T13:33:31.715766+00:00"
+    },
+    {
+      "version": "1.9.4",
+      "code": 88,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T13:47:36.201339+00:00"
+    },
+    {
+      "version": "1.9.4",
+      "code": 89,
+      "status": "reserved_candidate",
+      "utc": "2026-11-15T14:01:03.823311+00:00"
+    },
+    {
+      "version": "1.9.5",
+      "code": 90,
+      "status": "reserved_candidate",
+      "utc": "2026-11-17T06:43:33.655229+00:00"
+    },
+    {
+      "version": "1.9.6",
+      "code": 91,
+      "status": "reserved_candidate",
+      "utc": "2026-11-18T23:49:15.799677+00:00"
+    },
+    {
+      "version": "1.9.7",
+      "code": 92,
+      "status": "reserved_candidate",
+      "utc": "2026-11-19T01:59:36.534716+00:00"
+    },
+    {
+      "version": "1.9.8",
+      "code": 93,
+      "status": "reserved_candidate",
+      "utc": "2026-11-19T03:50:54.757308+00:00"
+    },
+    {
+      "version": "1.9.9",
+      "code": 94,
+      "status": "reserved_candidate",
+      "utc": "2026-11-19T10:12:45.859861+00:00"
+    },
+    {
+      "version": "1.10.0",
+      "code": 95,
+      "status": "reserved_candidate",
+      "utc": "2026-11-19T12:52:04.662916+00:00"
+    },
+    {
+      "version": "1.10.1",
+      "code": 96,
+      "status": "reserved_candidate",
+      "utc": "2026-11-19T23:50:04.557165+00:00"
+    },
+    {
+      "version": "1.10.2",
+      "code": 97,
+      "status": "reserved_candidate",
+      "utc": "2026-11-20T09:43:48.848682+00:00"
+    },
+    {
+      "version": "1.10.3",
+      "code": 98,
+      "status": "reserved_candidate",
+      "utc": "2026-11-20T13:36:33.172340+00:00"
+    },
+    {
+      "version": "1.10.4",
+      "code": 99,
+      "status": "reserved_candidate",
+      "utc": "2026-11-20T13:48:11.531171+00:00"
+    },
+    {
+      "version": "2.0.0",
+      "code": 100,
+      "status": "reserved_candidate",
+      "utc": "2026-11-21T11:12:42.702155+00:00"
+    },
+    {
+      "version": "2.1.0",
+      "code": 101,
+      "status": "reserved_candidate",
+      "utc": "2026-11-21T15:39:23.953061+00:00"
+    },
+    {
+      "version": "2.2.0",
+      "code": 102,
+      "status": "reserved_candidate",
+      "utc": "2026-11-21T17:08:33.017626+00:00"
+    },
+    {
+      "version": "2.3.0",
+      "code": 103,
+      "status": "reserved_candidate",
+      "utc": "2026-11-22T02:17:07.881143+00:00"
+    },
+    {
+      "version": "2.3.1",
+      "code": 104,
+      "status": "reserved_candidate",
+      "utc": "2026-11-22T03:46:36.186952+00:00"
+    },
+    {
+      "version": "2.3.1",
+      "code": 105,
+      "status": "reserved_candidate",
+      "utc": "2026-11-22T03:58:45.403220+00:00"
+    },
+    {
+      "version": "2.3.2",
+      "code": 106,
+      "status": "reserved_candidate",
+      "utc": "2026-11-22T06:19:29.225798+00:00"
+    },
+    {
+      "version": "2.3.3",
+      "code": 107,
+      "status": "reserved_candidate",
+      "utc": "2026-11-24T06:47:09.253513+00:00"
+    },
+    {
+      "version": "2.3.4",
+      "code": 108,
+      "status": "reserved_candidate",
+      "utc": "2026-11-24T13:10:34.804763+00:00"
+    },
+    {
+      "version": "2.3.5",
+      "code": 109,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T00:59:59.442502+00:00"
+    },
+    {
+      "version": "2.3.5",
+      "code": 110,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T01:11:43.733109+00:00"
+    },
+    {
+      "version": "2.4.0",
+      "code": 111,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T11:31:43.624233+00:00"
+    },
+    {
+      "version": "2.5.0",
+      "code": 112,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T13:53:45.966331+00:00"
+    },
+    {
+      "version": "2.5.1",
+      "code": 113,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T16:15:22.983619+00:00"
+    },
+    {
+      "version": "2.5.2",
+      "code": 114,
+      "status": "reserved_candidate",
+      "utc": "2026-11-25T23:50:56.114498+00:00"
+    },
+    {
+      "version": "2.5.2",
+      "code": 115,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T00:01:28.644951+00:00"
+    },
+    {
+      "version": "2.6.0",
+      "code": 116,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T05:56:01.055556+00:00"
+    },
+    {
+      "version": "2.6.0",
+      "code": 117,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T06:04:38.409350+00:00"
+    },
+    {
+      "version": "2.6.0",
+      "code": 118,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T06:57:00.139015+00:00"
+    },
+    {
+      "version": "2.6.1",
+      "code": 119,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T08:01:55.242561+00:00"
+    },
+    {
+      "version": "2.6.2",
+      "code": 120,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T14:30:53.541853+00:00"
+    },
+    {
+      "version": "2.6.2",
+      "code": 121,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T14:38:50.008649+00:00"
+    },
+    {
+      "version": "2.6.2",
+      "code": 122,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T14:53:35.021256+00:00"
+    },
+    {
+      "version": "2.7.0",
+      "code": 123,
+      "status": "reserved_candidate",
+      "utc": "2026-11-26T16:46:12.872528+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 124,
+      "status": "reserved_candidate",
+      "utc": "2026-11-27T06:08:40.408694+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 125,
+      "status": "reserved_candidate",
+      "utc": "2026-11-27T16:43:01.652001+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 126,
+      "status": "reserved_candidate",
+      "utc": "2026-11-27T16:55:47.400138+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 127,
+      "status": "reserved_candidate",
+      "utc": "2026-11-27T17:11:26.220710+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 128,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T02:10:25.463465+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 129,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T02:50:54.143424+00:00"
+    },
+    {
+      "version": "2.8.0",
+      "code": 130,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T03:04:22.862889+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 131,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T11:38:59.202890+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 132,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T14:15:50.549216+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 133,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T14:23:59.311325+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 134,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T17:07:29.174646+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 135,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T17:16:50.409986+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 136,
+      "status": "reserved_candidate",
+      "utc": "2026-11-28T18:40:20.557103+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 137,
+      "status": "reserved_candidate",
+      "utc": "2026-11-29T05:38:55.993616+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 138,
+      "status": "reserved_candidate",
+      "utc": "2026-11-29T07:16:00.407847+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 139,
+      "status": "reserved_candidate",
+      "utc": "2026-11-29T07:17:52.605156+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 140,
+      "status": "reserved_candidate",
+      "utc": "2026-11-29T12:42:12.176644+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 141,
+      "status": "reserved_candidate",
+      "utc": "2026-11-29T12:49:18.603373+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 142,
+      "status": "reserved_candidate",
+      "utc": "2026-11-30T14:44:24.195739+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 143,
+      "status": "reserved_candidate",
+      "utc": "2026-11-30T15:23:21.619145+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 144,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T00:23:40.738725+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 145,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T01:19:53.216546+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 146,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T01:28:23.787250+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 147,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T01:47:45.973434+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 148,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T02:08:51.839769+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 149,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T05:55:53.381472+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 150,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T06:37:22.678530+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 151,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T06:44:58.231323+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 152,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T08:05:41.264118+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 153,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T14:41:00.882954+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 154,
+      "status": "reserved_candidate",
+      "utc": "2026-12-01T16:01:20.580707+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 155,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T01:35:27.806647+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 156,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T04:04:42.291611+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 157,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T05:18:42.234351+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 158,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T05:30:03.069264+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 159,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T11:56:19.295229+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 160,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T13:18:05.899977+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 161,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T13:56:38.567137+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 162,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T15:23:55.790554+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 163,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T15:47:41.518791+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 164,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T16:13:19.418327+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 165,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T16:27:23.984555+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 166,
+      "status": "reserved_candidate",
+      "utc": "2026-12-02T23:46:29.652021+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 167,
+      "status": "reserved_candidate",
+      "utc": "2026-12-03T00:00:04.940758+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 168,
+      "status": "reserved_candidate",
+      "utc": "2026-12-04T12:33:00.418769+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 169,
+      "status": "reserved_candidate",
+      "utc": "2026-12-04T12:43:54.893545+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 170,
+      "status": "reserved_candidate",
+      "utc": "2026-12-04T14:35:06.143036+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 171,
+      "status": "reserved_candidate",
+      "utc": "2026-12-04T14:54:06.092997+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 172,
+      "status": "reserved_candidate",
+      "utc": "2026-12-04T15:11:40.879887+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 173,
+      "status": "reserved_candidate",
+      "utc": "2026-12-05T06:52:52.679574+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 174,
+      "status": "reserved_candidate",
+      "utc": "2026-12-05T08:18:24.431127+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 175,
+      "status": "reserved_candidate",
+      "utc": "2026-12-06T08:19:54.650517+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 176,
+      "status": "reserved_candidate",
+      "utc": "2026-12-06T13:19:01.493914+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 177,
+      "status": "reserved_candidate",
+      "utc": "2026-12-06T17:36:57.087358+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 178,
+      "status": "reserved_candidate",
+      "utc": "2026-12-06T17:50:54.917553+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 179,
+      "status": "reserved_candidate",
+      "utc": "2026-12-07T01:45:44.870412+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 180,
+      "status": "reserved_candidate",
+      "utc": "2026-12-07T11:42:31.794535+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 181,
+      "status": "reserved_candidate",
+      "utc": "2026-12-08T00:56:34.793901+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 182,
+      "status": "reserved_candidate",
+      "utc": "2026-12-08T01:12:31.853240+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 183,
+      "status": "reserved_candidate",
+      "utc": "2026-12-13T11:47:26.057244+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 184,
+      "status": "reserved_candidate",
+      "utc": "2026-12-13T11:55:33.142400+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 185,
+      "status": "reserved_candidate",
+      "utc": "2026-12-13T12:11:57.606528+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 186,
+      "status": "reserved_candidate",
+      "utc": "2026-12-13T12:31:13.680645+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 187,
+      "status": "reserved_candidate",
+      "utc": "2026-12-13T13:11:41.276878+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 188,
+      "status": "reserved_candidate",
+      "utc": "2026-12-14T04:13:56.862156+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 189,
+      "status": "reserved_candidate",
+      "utc": "2026-12-15T05:05:14.331230+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 190,
+      "status": "reserved_candidate",
+      "utc": "2026-12-15T05:20:25.222571+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 191,
+      "status": "reserved_candidate",
+      "utc": "2026-12-15T08:50:53.808963+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 192,
+      "status": "reserved_candidate",
+      "utc": "2026-12-15T09:01:55.795367+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 193,
+      "status": "reserved_candidate",
+      "utc": "2026-12-17T23:47:59.168549+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 194,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T09:47:08.242502+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 195,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T10:17:39.971203+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 196,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T10:50:33.928203+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 197,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T13:51:41.308666+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 198,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T14:02:25.826890+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 199,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T14:45:05.413273+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 200,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T14:53:32.056890+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 201,
+      "status": "reserved_candidate",
+      "utc": "2026-12-19T23:57:39.817504+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 202,
+      "status": "reserved_candidate",
+      "utc": "2026-12-20T13:54:33.618769+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 203,
+      "status": "reserved_candidate",
+      "utc": "2026-12-20T14:09:38.152800+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 204,
+      "status": "reserved_candidate",
+      "utc": "2026-12-20T17:48:18.759056+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 205,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T00:42:18.510837+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 206,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T01:38:55.753197+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 207,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T04:18:42.889793+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 208,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T09:15:02.312640+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 209,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T10:21:06.390904+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 210,
+      "status": "reserved_candidate",
+      "utc": "2026-12-21T11:00:21.816639+00:00"
+    },
+    {
+      "version": "1.0.0",
+      "code": 211,
+      "status": "reserved_candidate",
+      "utc": "2026-12-22T05:07:19.286412+00:00"
+    }
+  ]
+}

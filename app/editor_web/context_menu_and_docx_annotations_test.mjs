@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { JSDOM } from 'jsdom'
+import vm from 'node:vm'
+
+const dom = new JSDOM(readFileSync(new URL('../assets/editor/index.html', import.meta.url), 'utf8'), {
+  pretendToBeVisual: true,
+  url: 'http://127.0.0.1',
+})
+const { window } = dom
+window.document.documentElement.lang = 'zh-CN'
+
+const messages = []
+window.RecordingBridge = {
+  postMessage(raw) {
+    try { messages.push(JSON.parse(raw)) } catch {}
+  },
+}
+window.scrollBy = () => {}
+window.Range.prototype.getClientRects = () => []
+window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 28, left: 20, right: 100, width: 80, height: 18 })
+
+vm.runInContext(
+  readFileSync(new URL('../assets/editor/editor.js', import.meta.url), 'utf8'),
+  vm.createContext(window),
+)
+
+const api = window.recordingEditor
+const view = window.document.querySelector('.tiptap').editor.view
+const select = (a, b = a) =>
+  view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.create(view.state.doc, a, b)))
+
+// 1. DOCX sidecar annotation hydration with prefix/suffix disambiguation & zero update emission
+api.setAnnotationsEnabled(true)
+api.setHtml(
+  '<table><tbody>' +
+  '<tr><td><p>First note with block size inside cell A.</p></td>' +
+  '<td><p>Second note with <strong>block size</strong> inside cell B.</p></td></tr>' +
+  '</tbody></table>',
+)
+
+const idA = 'aaaaaaaa-1111-4111-8111-111111111111'
+const idB = 'bbbbbbbb-2222-4222-8222-222222222222'
+const idOverlap = 'cccccccc-3333-4333-8333-333333333333'
+
+messages.length = 0
+const hydratedCount = api.hydrateComments([
+  { id: idB, quote: 'block size', prefix: 'Second note with ', suffix: ' inside cell B.' },
+  { id: idA, quote: 'block size', prefix: 'First note with ', suffix: ' inside cell A.' },
+  { id: idOverlap, quote: 'note with block size', prefix: 'Second ', suffix: ' inside cell B.' },
+])
+assert.equal(hydratedCount, 3, 'Expected all 3 sidecar annotations to hydrate across table cells and inline bold')
+assert.equal(messages.some(m => m.type === 'update'), false, 'hydrateComments must NOT emit update/dirty')
+assert.equal(api.commentAnchors()[idA], 'block size')
+assert.equal(api.commentAnchors()[idB], 'block size')
+assert.equal(api.commentAnchors()[idOverlap], 'note with block size')
+
+// Verify idB actually hydrated inside cell B (next to "Second note with ")
+const htmlAfterHydrate = api.getHtml()
+assert.ok(htmlAfterHydrate.includes(`data-recording-comment="${idB},${idOverlap}"`) || htmlAfterHydrate.includes(`data-recording-comment="${idOverlap},${idB}"`), `Expected overlapping comment marks on cell B, got: ${htmlAfterHydrate}`)
+// Verify original DOCX text content stays 100% intact and bold formatting is preserved
+const textAfterHydrate = window.document.querySelector('.tiptap').textContent
+assert.ok(textAfterHydrate.includes('Second note with block size inside cell B.'), `Original DOCX text must remain intact, got: ${textAfterHydrate}`)
+assert.ok(textAfterHydrate.includes('First note with block size inside cell A.'), `Original DOCX text must remain intact, got: ${textAfterHydrate}`)
+assert.ok(htmlAfterHydrate.includes('<strong>'), 'Original inline bold formatting must remain intact')
+
+// Re-hydrating is idempotent
+assert.equal(api.hydrateComments([{ id: idA, quote: 'block size' }]), 1)
+
+// 2. applyComment / reassignComment / removeComment with emitUpdate: false do NOT trigger dirty/update
+let targetFrom = null, targetTo = null
+view.state.doc.descendants((node, pos) => {
+  if (node.isText && node.text.includes('cell A.')) {
+    const idx = node.text.indexOf('cell A')
+    targetFrom = pos + idx
+    targetTo = targetFrom + 'cell A'.length
+  }
+})
+assert.ok(targetFrom !== null)
+select(targetFrom, targetTo)
+const anchorCtx = api.captureCommentAnchorContext()
+assert.equal(anchorCtx.text, 'cell A')
+assert.ok(anchorCtx.prefix.includes('inside '))
+assert.ok(anchorCtx.suffix.startsWith('.'))
+
+const idDocxNew = 'dddddddd-4444-4444-8444-444444444444'
+messages.length = 0
+assert.equal(api.applyComment(idDocxNew, { emitUpdate: false }), true)
+assert.equal(messages.some(m => m.type === 'update'), false, 'applyComment({emitUpdate: false}) must NOT emit update')
+assert.equal(api.commentAnchors()[idDocxNew], 'cell A')
+
+messages.length = 0
+assert.equal(api.removeComment(idDocxNew, { emitUpdate: false }), true)
+assert.equal(messages.some(m => m.type === 'update'), false, 'removeComment({emitUpdate: false}) must NOT emit update')
+assert.equal(api.commentAnchors()[idDocxNew], undefined)
+
+// 3. captureTranslationSelection returns prefix and suffix
+select(targetFrom, targetTo)
+const trCap = api.captureTranslationSelection()
+assert.equal(trCap.text, 'cell A')
+assert.ok(trCap.prefix.includes('inside '))
+assert.ok(trCap.suffix.startsWith('.'))
+
+// 4. Right-click context menu preserves selection and exposes annotate, translate, cut, copy, paste, select-all
+api.setHtml('<p>Type of randomisation; details of any restriction (such as blocking and block size)</p>')
+let bsFrom = null, bsTo = null
+view.state.doc.descendants((node, pos) => {
+  if (node.isText && node.text.includes('block size)')) {
+    const idx = node.text.indexOf('block size)')
+    bsFrom = pos + idx
+    bsTo = bsFrom + 'block size)'.length
+  }
+})
+assert.ok(bsFrom !== null)
+select(bsFrom, bsTo)
+
+// Right pointerdown (button === 2) must NOT clear selection or dismiss selection state
+const hostEl = window.document.getElementById('editor')
+hostEl.dispatchEvent(new window.MouseEvent('pointerdown', { button: 2, bubbles: true }))
+assert.equal(view.state.selection.empty, false, 'Right-click pointerdown must preserve live selection')
+
+// Dispatch contextmenu
+const ctxEv = new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true })
+hostEl.dispatchEvent(ctxEv)
+assert.equal(ctxEv.defaultPrevented, true, 'Editor contextmenu should suppress default browser menu')
+
+const menuEl = window.document.getElementById('recording-context-menu')
+assert.ok(menuEl && !menuEl.hidden, 'Custom context menu should be visible')
+const menuActions = Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action)
+assert.deepEqual(menuActions, ['annotate', 'translate', 'cut', 'copy', 'paste', 'select-all'])
+
+// Click 'annotate' emits comment-add-request with preserved selection
+messages.length = 0
+menuEl.querySelector('[data-action="annotate"]').click()
+assert.equal(menuEl.hidden, true, 'Menu should close after click')
+assert.ok(messages.some(m => m.type === 'comment-add-request' && m.text === 'block size)'))
+
+// Re-open context menu and click 'translate'
+select(bsFrom, bsTo)
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+messages.length = 0
+menuEl.querySelector('[data-action="translate"]').click()
+assert.ok(
+  messages.some(
+    m => m.type === 'translate-request' &&
+      m.text === 'block size)' &&
+      m.markedContext.includes('<<<block size)>>>') &&
+      m.prefix.includes('blocking and '),
+  ),
+  'Context menu Translate should emit markedContext, prefix, and suffix',
+)
+
+// Re-open context menu and click 'copy' (execCommand absent/false falls back to clipboard-copy)
+window.document.execCommand = () => false
+select(bsFrom, bsTo)
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+messages.length = 0
+menuEl.querySelector('[data-action="copy"]').click()
+assert.ok(messages.some(m => m.type === 'clipboard-copy' && m.text === 'block size)'))
+
+// Re-open context menu and click 'cut' (fallback copies text and deletes selection)
+select(bsFrom, bsTo)
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+messages.length = 0
+menuEl.querySelector('[data-action="cut"]').click()
+assert.ok(messages.some(m => m.type === 'clipboard-copy' && m.text === 'block size)'))
+assert.ok(!api.getHtml().includes('block size)'), `Expected cut to remove selection, got: ${api.getHtml()}`)
+
+// Re-open context menu and click 'paste' -> posts clipboard-paste, then insertClipboardText inserts text / Markdown
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+messages.length = 0
+menuEl.querySelector('[data-action="paste"]').click()
+assert.ok(messages.some(m => m.type === 'clipboard-paste'))
+assert.equal(api.insertClipboardText('区组大小)'), true)
+assert.ok(api.getHtml().includes('区组大小)'), `Expected pasted text in HTML, got: ${api.getHtml()}`)
+
+// Insert markdown table via insertClipboardText
+api.setHtml('<p></p>')
+select(1)
+assert.equal(api.insertClipboardText('| A | B |\n| --- | --- |\n| 1 | 2 |'), true)
+assert.ok(api.getHtml().includes('<table'), 'insertClipboardText should convert pasted Markdown tables')
+
+// Select-all from context menu
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 40, clientY: 40, bubbles: true, cancelable: true }))
+menuEl.querySelector('[data-action="select-all"]').click()
+assert.equal(view.state.selection.empty, false)
+
+// Right-clicking an image must NOT open the text context menu
+api.setHtml('<p>Before</p><img src="http://127.0.0.1/img.png" data-vault-src="images/a.png" alt="a">')
+const imgEl = window.document.querySelector('img[data-vault-src]')
+assert.ok(imgEl)
+api.hideContextMenu()
+const imgCtxEv = new window.MouseEvent('contextmenu', { clientX: 30, clientY: 30, bubbles: true, cancelable: true })
+imgEl.dispatchEvent(imgCtxEv)
+assert.equal(menuEl.hidden, true, 'Image right-click should be handled by image popover, not text context menu')
+
+// index.html sync verification
+const srcHtml = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
+const assetHtml = readFileSync(new URL('../assets/editor/index.html', import.meta.url), 'utf8')
+assert.equal(assetHtml, srcHtml, 'assets/editor/index.html must match editor_web/index.html byte-for-byte')
+assert.ok(srcHtml.includes('id="recording-context-menu"'), 'index.html must declare #recording-context-menu')
+
+console.log('PASS: PN-BUG-030 DOCX sidecar annotation hydration/disambiguation/zero-dirty, prefix/suffix anchors, custom right-click menu (annotate/translate/cut/copy/paste/select-all) & image menu isolation')
+dom.window.close()

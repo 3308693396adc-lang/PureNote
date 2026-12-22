@@ -1,0 +1,12 @@
+{
+  "android_application_id": "app.recording.recording",
+  "android_certificate_sha256": "d1d832c5f56b4803b2534f518e2522113ec77be3bcdde202ffda554f6a8b0350",
+  "windows_app_id": "{B7E1C4A2-9F3D-4C6E-8A1B-2D5E6F708192}",
+  "windows_default_directory": "{localappdata}\\Programs\\Recording",
+  "windows_company_name": "app.recording",
+  "windows_product_name": "Recording",
+  "settings_directory": "%APPDATA%\\app.recording\\Recording",
+  "android_external_directory": "/sdcard/Documents/Recording",
+  "baseline_version_code": 3,
+  "physical_android_acceptance_required": true
+}

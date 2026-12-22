@@ -1,0 +1,154 @@
+const CONTEXT_MENU_ID = 'recording-context-menu'
+
+const ICONS = {
+  annotate:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M12 7v6M9 10h6"></path></svg>',
+  viewComment:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 10h8"></path></svg>',
+  translate:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>',
+  cut:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"></circle><path d="M8.12 8.12 12 12"></path><path d="M20 4 8.12 15.88"></path><circle cx="6" cy="18" r="3"></circle><path d="M14.8 14.8 20 20"></path></svg>',
+  copy:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
+  paste:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>',
+  selectAll:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"></rect><path d="M8 9h8M8 13h8M8 17h5"></path></svg>',
+}
+
+let activeMenuHandler = null
+let globalBound = false
+
+function ensureContextMenu() {
+  let menu = document?.getElementById?.(CONTEXT_MENU_ID)
+  if (!menu && document?.body) {
+    menu = document.createElement('div')
+    menu.id = CONTEXT_MENU_ID
+    menu.className = 'recording-context-menu'
+    menu.hidden = true
+    menu.setAttribute('role', 'menu')
+    document.body.appendChild(menu)
+  }
+  if (!menu) return null
+  if (!menu.dataset.hydrated) {
+    menu.dataset.hydrated = 'true'
+    const preventFocus = (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    menu.addEventListener('pointerdown', preventFocus)
+    menu.addEventListener('mousedown', preventFocus)
+    menu.addEventListener('contextmenu', preventFocus)
+  }
+  if (!globalBound && document) {
+    globalBound = true
+    document.addEventListener('pointerdown', (event) => {
+      if (!activeMenuHandler) return
+      const el = document.getElementById(CONTEXT_MENU_ID)
+      if (el && el.contains(event.target)) return
+      hideContextMenu()
+    }, true)
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && activeMenuHandler) {
+        event.preventDefault()
+        event.stopPropagation()
+        hideContextMenu()
+      }
+    }, true)
+    window.addEventListener('scroll', () => {
+      if (activeMenuHandler) hideContextMenu()
+    }, { passive: true, capture: true })
+    window.addEventListener('resize', () => {
+      if (activeMenuHandler) hideContextMenu()
+    }, { passive: true })
+    window.addEventListener('blur', () => {
+      if (activeMenuHandler) hideContextMenu()
+    })
+  }
+  return menu
+}
+
+export function hideContextMenu() {
+  activeMenuHandler = null
+  const menu = document?.getElementById?.(CONTEXT_MENU_ID)
+  if (menu) {
+    menu.hidden = true
+    menu.dataset.open = 'false'
+  }
+}
+
+export function isContextMenuOpen() {
+  const menu = document?.getElementById?.(CONTEXT_MENU_ID)
+  return Boolean(menu && !menu.hidden && menu.dataset.open === 'true')
+}
+
+export function showContextMenu({ x, y, ariaLabel, items, onAction }) {
+  const menu = ensureContextMenu()
+  if (!menu || !Array.isArray(items) || !items.length) {
+    hideContextMenu()
+    return false
+  }
+  menu.innerHTML = ''
+  if (ariaLabel) menu.setAttribute('aria-label', ariaLabel)
+  activeMenuHandler = onAction
+
+  for (const item of items) {
+    if (item.divider) {
+      const divider = document.createElement('div')
+      divider.className = 'recording-image-popover-divider'
+      menu.appendChild(divider)
+      continue
+    }
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'recording-image-popover-item'
+    if (item.primary) btn.classList.add('is-primary')
+    if (item.accent === 'amber') btn.classList.add('is-amber')
+    btn.dataset.action = item.id
+    btn.setAttribute('role', 'menuitem')
+
+    const iconEl = document.createElement('span')
+    iconEl.className = 'recording-image-popover-icon'
+    iconEl.setAttribute('aria-hidden', 'true')
+    iconEl.innerHTML = ICONS[item.icon] || ''
+
+    const labelEl = document.createElement('span')
+    labelEl.className = 'recording-image-popover-label'
+    labelEl.textContent = item.label
+
+    btn.append(iconEl, labelEl)
+
+    if (item.shortcut) {
+      const hintEl = document.createElement('span')
+      hintEl.className = 'recording-context-menu-shortcut'
+      hintEl.textContent = item.shortcut
+      btn.appendChild(hintEl)
+    }
+
+    btn.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const handler = activeMenuHandler
+      hideContextMenu()
+      if (typeof handler === 'function') handler(item.id)
+    })
+    menu.appendChild(btn)
+  }
+
+  menu.hidden = false
+  menu.dataset.open = 'true'
+
+  const mw = menu.offsetWidth || 196
+  const mh = menu.offsetHeight || items.length * 36
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 800
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 600
+  const pad = 10
+  const rawX = Number.isFinite(x) ? x : 16
+  const rawY = Number.isFinite(y) ? y : 16
+  const left = Math.max(pad, Math.min(vw - mw - pad, Math.round(rawX)))
+  const top = Math.max(pad, Math.min(vh - mh - pad, Math.round(rawY)))
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
+  return true
+}
