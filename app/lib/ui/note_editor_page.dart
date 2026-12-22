@@ -46,6 +46,8 @@ import 'annotation_rich_widgets.dart';
 import 'book_navigation.dart';
 import 'desktop_motion.dart';
 import 'desktop_window_controls.dart';
+import 'pure_focus_sheet.dart';
+import 'pure_sidebar_icons.dart';
 import 'translation_dialog.dart';
 import '../vault/vault_repository.dart';
 import '../l10n/app_text.dart';
@@ -5217,7 +5219,17 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               key: const ValueKey('note-more-menu'),
               tooltip: uiLabel(context, AppText.moreActions),
               onSelected: (value) {
-                if (value == 'move') {
+                if (value == 'focus') {
+                  unawaited(
+                    showPureFocusSheet(
+                      context,
+                      host: widget.host,
+                      book: notebookOf(_path),
+                      note: _path,
+                      initialActivity: _title.text.trim(),
+                    ),
+                  );
+                } else if (value == 'move') {
                   _moveNote();
                 } else if (value == 'star') {
                   _starred = !_starred;
@@ -5245,6 +5257,26 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                 }
               },
               itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'focus',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PureSidebarIcon(
+                        PureSidebarIconKind.focus,
+                        size: 18.0,
+                        color: PaperPalette.of(context).inkMuted,
+                        tintColor: PaperPalette.of(context).tokens.accent,
+                      ),
+                      const SizedBox(width: 11),
+                      Text(
+                        Localizations.localeOf(context).languageCode == 'zh'
+                            ? '专注计时'
+                            : 'Focus Timer',
+                      ),
+                    ],
+                  ),
+                ),
                 const PopupMenuItem(
                   value: 'move',
                   child: Row(

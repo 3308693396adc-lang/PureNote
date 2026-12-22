@@ -946,6 +946,7 @@ function openTouchSelectionMenuNow() {
     anchorRect: rect,
     showShortcuts: false,
     touchMode: true,
+    layout: 'pill',
     target: null,
   })
 }
@@ -3051,6 +3052,7 @@ function openUnifiedSelectionMenu({
   anchorRect = null,
   showShortcuts = true,
   touchMode = false,
+  layout = 'vertical',
   target = null,
 }) {
   hideSelectionBubble()
@@ -3075,6 +3077,7 @@ function openUnifiedSelectionMenu({
       items.push({
         id: 'annotate',
         label: zh ? '加批注' : 'Annotate',
+        pillLabel: zh ? '批注' : 'Note',
         icon: 'annotate',
         accent: 'amber',
         shortcut: 'Ctrl+Alt+M',
@@ -3085,6 +3088,7 @@ function openUnifiedSelectionMenu({
           label: targetCommentIds.length > 1
             ? (zh ? `查看批注 (${targetCommentIds.length})` : `View (${targetCommentIds.length})`)
             : (zh ? '查看批注' : 'View Annotation'),
+          pillLabel: zh ? '查看' : 'View',
           icon: 'viewComment',
         })
       }
@@ -3092,6 +3096,7 @@ function openUnifiedSelectionMenu({
     items.push({
       id: 'translate',
       label: zh ? '翻译' : 'Translate',
+      pillLabel: zh ? '翻译' : 'Translate',
       icon: 'translate',
       primary: true,
       shortcut: 'Ctrl+Alt+T',
@@ -3100,11 +3105,13 @@ function openUnifiedSelectionMenu({
       items.push({
         id: 'text-color',
         label: zh ? '文字颜色' : 'Text Color',
+        pillLabel: zh ? '颜色' : 'Color',
         icon: 'textColor',
       })
       items.push({
         id: 'highlight',
         label: zh ? '荧光标记' : 'Highlight',
+        pillLabel: zh ? '荧光' : 'Highlight',
         icon: 'highlight',
       })
     }
@@ -3201,6 +3208,7 @@ function openUnifiedSelectionMenu({
     anchorRect,
     showShortcuts,
     touchMode,
+    layout,
     ariaLabel: zh ? '编辑菜单' : 'Edit menu',
     items,
     onAction(actionId) {

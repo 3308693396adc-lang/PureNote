@@ -35,6 +35,7 @@ import 'mindmap_ai_sheet.dart';
 import 'mindmap_page.dart';
 import 'note_editor_page.dart';
 import 'plus_visibility.dart';
+import 'pure_focus_sheet.dart';
 import 'scan_page.dart';
 import 'settings_page.dart';
 import 'storage_status.dart';
@@ -270,6 +271,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           actions: actions,
           onImport: importFiles,
           onSettings: _openSettings,
+          host: widget.host,
+          onFocus: () => unawaited(
+            showPureFocusSheet(context, host: widget.host),
+          ),
           wrapDrop: _wrapBookDropTarget,
           child: content,
         );

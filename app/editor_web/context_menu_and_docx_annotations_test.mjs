@@ -206,25 +206,47 @@ hostEl.dispatchEvent(mobileCtxEv)
 assert.equal(mobileCtxEv.defaultPrevented, false, 'Mobile/Android contextmenu must NOT be prevented')
 assert.equal(menuEl.hidden, true, 'Desktop context menu must stay hidden on mobile/Android long-press event')
 
-// PN-BUG-032: Once touch/mobile selection settles, the unified vertical menu opens with ZERO Ctrl+ shortcuts
-assert.equal(api.openTouchSelectionMenuNow(), true, 'Touch settled selection should open unified vertical menu')
-assert.equal(menuEl.hidden, false, 'Touch unified vertical menu should be visible')
+// PN-BUG-035: Once touch/mobile selection settles, a compact system-style horizontal pill opens ABOVE the selection with ZERO Ctrl+ shortcuts
+assert.equal(api.openTouchSelectionMenuNow(), true, 'Touch settled selection should open compact pill menu')
+assert.equal(menuEl.hidden, false, 'Touch pill menu should be visible')
 assert.equal(menuEl.dataset.touch, 'true', 'Touch menu should mark data-touch=true')
+assert.equal(menuEl.dataset.layout, 'pill', 'Touch menu should render in system-style pill layout')
 const touchActions = Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action)
-assert.deepEqual(touchActions, ['annotate', 'translate', 'text-color', 'highlight', 'cut', 'copy', 'paste', 'select-all'])
-assert.equal(menuEl.querySelectorAll('.recording-context-menu-shortcut').length, 0, 'Touch vertical menu must never show Ctrl+ shortcuts')
-assert.equal(menuEl.textContent.includes('Ctrl+'), false, 'Touch vertical menu text must never contain Ctrl+')
+assert.deepEqual(touchActions, ['annotate', 'translate', 'text-color', 'highlight', 'copy', 'pill-more'])
+assert.equal(menuEl.querySelectorAll('.recording-context-menu-shortcut').length, 0, 'Touch pill menu must never show Ctrl+ shortcuts')
+assert.equal(menuEl.textContent.includes('Ctrl+'), false, 'Touch pill menu text must never contain Ctrl+')
+
+// Clicking the overflow '...' button expands secondary actions (cut / paste / select-all) with a back button
+menuEl.querySelector('[data-action="pill-more"]').click()
+assert.equal(menuEl.hidden, false, 'Tapping overflow button should switch pill page instead of closing menu')
+const touchMoreActions = Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action)
+assert.deepEqual(touchMoreActions, ['pill-back', 'cut', 'paste', 'select-all'])
+menuEl.querySelector('[data-action="pill-back"]').click()
+assert.deepEqual(
+  Array.from(menuEl.querySelectorAll('[data-action]')).map(el => el.dataset.action),
+  ['annotate', 'translate', 'text-color', 'highlight', 'copy', 'pill-more'],
+  'Tapping pill-back should return to primary pill actions',
+)
 
 messages.length = 0
 menuEl.querySelector('[data-action="text-color"]').click()
-assert.equal(menuEl.hidden, true, 'Touch vertical menu should close after tapping Text Color')
-assert.ok(messages.some(m => m.type === 'mark-color-request'), 'Touch menu Text Color should emit mark-color-request')
+assert.equal(menuEl.hidden, true, 'Touch pill menu should close after tapping Text Color')
+assert.ok(messages.some(m => m.type === 'mark-color-request'), 'Touch pill Text Color should emit mark-color-request')
 
 select(1, 12)
 assert.equal(api.openTouchSelectionMenuNow(), true)
 messages.length = 0
 menuEl.querySelector('[data-action="highlight"]').click()
-assert.ok(messages.some(m => m.type === 'mark-highlight-request'), 'Touch menu Highlight should emit mark-highlight-request')
+assert.ok(messages.some(m => m.type === 'mark-highlight-request'), 'Touch pill Highlight should emit mark-highlight-request')
+
+// Desktop right-click keeps vertical layout with keyboard shortcuts
+api.setContextMenuEnabled(true)
+select(1, 12)
+hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+assert.equal(menuEl.hidden, false)
+assert.equal(menuEl.dataset.layout, 'vertical', 'Desktop context menu should stay in vertical layout')
+assert.ok(menuEl.textContent.includes('Ctrl+C'), 'Desktop vertical menu should keep keyboard shortcuts')
+api.hideContextMenu()
 
 // Desktop left-drag selection must keep horizontal #recording-selection-bubble hidden (vertical menu is right-click only)
 api.setContextMenuEnabled(true)

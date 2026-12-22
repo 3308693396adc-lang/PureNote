@@ -997,7 +997,10 @@ class CloudGlassBridgeClient {
   }
 
   static List<String> _defaultWindowsBridgeCandidates() {
-    final candidates = <String>[];
+    final candidates = <String>[
+      r'F:\Pure series\PureCloud\Release\data\companion_bridge.json',
+      r'F:\Pure series\Release\cloud\data\companion_bridge.json',
+    ];
     try {
       final exeDir = File(Platform.resolvedExecutable).parent;
       final parent1 = exeDir.parent;
@@ -1048,11 +1051,15 @@ class CloudGlassBridgeClient {
         p.join(appData, 'com.cloudglass.app', 'companion_bridge.json'),
       );
     }
-    // Portable companion_bridge.json is discovered dynamically from APPDATA/LOCALAPPDATA.
+    candidates.add(r'F:\CloudGlass\Release\data\companion_bridge.json');
     return candidates;
   }
 
-  static List<String> _defaultWindowsStandbyCandidates() => const <String>[];
+  static List<String> _defaultWindowsStandbyCandidates() => const [
+    r'F:\Pure series\PureCloud\Release\data\gdrive_vpn_standby.json',
+    r'F:\Pure series\Release\cloud\data\gdrive_vpn_standby.json',
+    r'F:\CloudGlass\Release\data\gdrive_vpn_standby.json',
+  ];
 
   /// Auto-discovers local PureCloud `companion_bridge.json` on Windows.
   static Future<CloudGlassBridgeConfig?> autoDiscoverWindows({

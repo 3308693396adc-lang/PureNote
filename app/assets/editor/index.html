@@ -320,6 +320,61 @@
       padding: 9px 12px;
       font-size: 14px;
     }
+    .recording-context-menu[data-layout="pill"] {
+      display: inline-flex;
+      flex-direction: row;
+      align-items: center;
+      min-width: 0;
+      max-width: calc(100vw - 20px);
+      max-height: none;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      padding: 4px 6px;
+      border-radius: 999px;
+      gap: 1px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.06);
+    }
+    .recording-context-menu[data-layout="pill"]::-webkit-scrollbar { display: none; }
+    .recording-pill-item {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 36px;
+      padding: 0 11px;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--bubble-ink);
+      font-family: var(--doc-font);
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background-color 110ms ease;
+    }
+    .recording-pill-item:active,
+    .recording-pill-item:hover {
+      background: var(--bubble-hover);
+    }
+    .recording-pill-item.is-amber {
+      color: #b78343;
+      font-weight: 600;
+    }
+    :root[data-theme="dark"] .recording-pill-item.is-amber {
+      color: #d9ae6c;
+    }
+    .recording-pill-item.is-primary {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .recording-pill-item.recording-pill-icon-only {
+      width: 34px;
+      padding: 0;
+      color: var(--bubble-muted);
+    }
     .recording-context-menu[hidden] { display: none; }
     .recording-image-popover-item.is-amber {
       font-weight: 600;

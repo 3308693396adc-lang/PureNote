@@ -170,14 +170,14 @@ void main() {
         );
         expect(tester.takeException(), isNull);
 
-        // Verify Android native floating ActionMode menu suppression preserves handles.
+        // Verify Android native floating ActionMode menu suppression preserves handles via SilentWebViewActionMode (PN-BUG-035).
         final mainActivity = File(
           'android/app/src/main/kotlin/app/recording/recording/MainActivity.kt',
         ).readAsStringSync();
         expect(mainActivity, contains('onWindowStartingActionMode'));
         expect(mainActivity, contains('setWebViewSelectionMenuGuard'));
-        expect(mainActivity, contains('ActionMode.Callback2'));
-        expect(mainActivity, contains('outRect.set(0, 0, 0, 0)'));
+        expect(mainActivity, contains('SilentWebViewActionMode'));
+        expect(mainActivity, contains('return silentMode'));
 
         final editorViewSrc = File('lib/editor/editor_view.dart').readAsStringSync();
         expect(editorViewSrc, contains('setWebViewSelectionMenuGuard'));

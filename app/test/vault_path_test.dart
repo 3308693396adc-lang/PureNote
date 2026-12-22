@@ -14,7 +14,7 @@ void main() {
 
   test('settings json keeps the folder grant and omits the api key', () {
     final settings = AppSettings(
-      vaultPath: r'C:\Users\Example\Documents\Recording',
+      vaultPath: r'C:\Users\33086\Documents\Recording',
       vaultUri: 'content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRecording',
       vaultLabel: 'Documents/Recording',
     );

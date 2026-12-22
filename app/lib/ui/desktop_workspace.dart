@@ -3,6 +3,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
+import '../state/app_host.dart';
 import '../state/library_controller.dart';
 import '../theme/app_theme.dart';
 import '../theme/glass_surface.dart';
@@ -11,6 +12,7 @@ import 'book_navigation.dart';
 import 'desktop_book_cover.dart';
 import 'desktop_motion.dart';
 import 'desktop_window_controls.dart';
+import 'pure_focus_sheet.dart';
 import 'pure_sidebar_icons.dart';
 import 'trash_page.dart';
 
@@ -37,6 +39,8 @@ class DesktopWorkspace extends StatefulWidget {
     required this.onSettings,
     required this.wrapDrop,
     required this.child,
+    this.host,
+    this.onFocus,
   });
 
   final LibraryController library;
@@ -45,6 +49,8 @@ class DesktopWorkspace extends StatefulWidget {
   final VoidCallback onSettings;
   final DesktopDropWrapper wrapDrop;
   final Widget child;
+  final AppHost? host;
+  final VoidCallback? onFocus;
 
   static bool supported(BuildContext context, double width) =>
       width >= 480 &&
@@ -506,6 +512,22 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
             endIndent: 8,
             color: tokens.border,
           ),
+          if (widget.onFocus != null)
+            _NavigationItem(
+              key: interactive ? const ValueKey('desktop-focus') : null,
+              label: zh ? '专注' : 'Focus',
+              rail: rail,
+              icon: PureSidebarIcon(
+                PureSidebarIconKind.focus,
+                size: 18.0,
+                color: tokens.accentText.withValues(alpha: 0.72),
+                tintColor: tokens.accent,
+              ),
+              trailing: !rail && widget.host != null
+                  ? PureFocusSidebarBadge(host: widget.host!)
+                  : null,
+              onTap: widget.onFocus!,
+            ),
           _NavigationItem(
             key: interactive ? const ValueKey('desktop-trash') : null,
             label: zh ? '回收站' : 'Trash',

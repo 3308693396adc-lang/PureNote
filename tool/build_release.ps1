@@ -1,11 +1,11 @@
 ﻿param(
     [string]$Version = '',
-    [string]$Flutter = 'flutter',
-    [string]$Python = 'python',
-    [string]$AndroidSdk = $env:ANDROID_HOME,
-    [string]$Java = $env:JAVA_HOME,
-    [string]$GradleUserHome = $env:GRADLE_USER_HOME,
-    [string]$Inno = 'ISCC.exe',
+    [string]$Flutter = 'F:\dev\flutter\bin\flutter.bat',
+    [string]$Python = 'D:\AI\python310\python.exe',
+    [string]$AndroidSdk = 'F:\dev\android-sdk',
+    [string]$Java = 'F:\dev\jdk17',
+    [string]$GradleUserHome = 'F:\dev\.gradle',
+    [string]$Inno = 'F:\dev\inno\app\ISCC.exe',
     [string]$SharedReleaseDir = '',
     [switch]$ThreePlatforms,
     [switch]$WindowsOnly
@@ -247,7 +247,7 @@ try {
     $env:TMP = $scratch
     if ($ThreePlatforms) {
         $linuxRepo = if ($rawProjectRoot -match '^[Ww]:\\') {
-            $workspace = if ($env:PURE_SERIES_ROOT) { $env:PURE_SERIES_ROOT } else { (Split-Path -Parent $projectRoot) }
+            $workspace = if ($env:PURE_SERIES_ROOT) { $env:PURE_SERIES_ROOT } else { 'F:\Pure series' }
             Join-Path $workspace $rawProjectRoot.Substring(3)
         } else {
             $rawProjectRoot
@@ -305,7 +305,7 @@ try {
     }
 
     # 统一跨生态 L2 身份与严格暗病复核（完整保留原有 tool/release_guard.py 校验，不破坏既有流程）
-    $seriesRoot = if ($env:PURE_SERIES_ROOT) { $env:PURE_SERIES_ROOT } else { (Split-Path -Parent $projectRoot) }
+    $seriesRoot = if ($env:PURE_SERIES_ROOT) { $env:PURE_SERIES_ROOT } else { 'F:\Pure series' }
     $seriesIdentityGuard = Join-Path $seriesRoot 'scripts\release_identity_guard.py'
     $seriesSlopGuard = Join-Path $seriesRoot 'scripts\slop_guard.py'
     if (Test-Path -LiteralPath $seriesSlopGuard) {

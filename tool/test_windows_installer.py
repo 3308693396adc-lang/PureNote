@@ -26,7 +26,7 @@ def run_tool(args, *, env=None):
 def compiler():
     candidates = [
         os.environ.get("PURENOTE_ISCC"), shutil.which("iscc"),
-
+        r"F:\dev\inno\app\ISCC.exe",
     ]
     for base in ("ProgramFiles(x86)", "ProgramFiles"):
         for version in ("7", "6"):

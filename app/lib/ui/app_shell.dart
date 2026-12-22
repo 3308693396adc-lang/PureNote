@@ -17,6 +17,7 @@ import 'components.dart';
 import 'desktop_workspace.dart';
 import 'home_page.dart';
 import 'page_backdrop.dart';
+import 'pure_focus_sheet.dart';
 import 'settings_page.dart';
 
 /// Keeps the library mounted while the assistant is open. The desktop library
@@ -545,6 +546,17 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                             dropKey: const ValueKey('section-quick-drop'),
                             promptBookForRootNote: false,
                             child: child,
+                          ),
+                        ),
+                      )
+                    else
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: PureFocusTrigger(
+                          key: const ValueKey('pure-focus-trigger'),
+                          host: widget.host,
+                          onTap: () => unawaited(
+                            showPureFocusSheet(context, host: widget.host),
                           ),
                         ),
                       ),

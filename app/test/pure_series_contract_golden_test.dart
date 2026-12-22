@@ -21,8 +21,7 @@ Directory _resolveGoldenFixturesDir() {
     p.join(Directory.current.path, '..', 'contracts', 'golden_fixtures'),
     p.join(Directory.current.path, '..', '.governance', 'contracts', 'golden_fixtures'),
     p.join(Directory.current.path, '.governance', 'contracts', 'golden_fixtures'),
-    if ((Platform.environment['PURE_SERIES_ROOT'] ?? '').isNotEmpty)
-      p.join(Platform.environment['PURE_SERIES_ROOT']!, 'contracts', 'golden_fixtures'),
+    r'F:\Pure series\contracts\golden_fixtures',
   ];
   for (final cand in candidates) {
     final dir = Directory(cand);

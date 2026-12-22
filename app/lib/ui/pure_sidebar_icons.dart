@@ -11,6 +11,7 @@ enum PureSidebarIconKind {
   bookFolder,
   trash,
   settings,
+  focus,
 }
 
 class PureSidebarIcon extends StatelessWidget {
@@ -92,6 +93,8 @@ class _PureSidebarIconPainter extends CustomPainter {
         _paintTrash(canvas, stroke, fill);
       case PureSidebarIconKind.settings:
         _paintSettings(canvas, stroke, fill);
+      case PureSidebarIconKind.focus:
+        _paintFocus(canvas, stroke, fill);
     }
 
     canvas.restore();
@@ -256,6 +259,20 @@ class _PureSidebarIconPainter extends CustomPainter {
     canvas.drawLine(const Offset(11.0, 17.2), const Offset(20.0, 17.2), stroke);
     if (selected) canvas.drawCircle(const Offset(8.9, 17.2), 2.1, fill);
     canvas.drawCircle(const Offset(8.9, 17.2), 2.1, stroke);
+  }
+
+  /// Minimal concentric focus ring with quiet center dot.
+  void _paintFocus(Canvas canvas, Paint stroke, Paint fill) {
+    const center = Offset(12, 12);
+    if (selected) {
+      canvas.drawCircle(center, 8.6, fill);
+    }
+    canvas.drawCircle(center, 8.6, stroke);
+    final dot = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawCircle(center, selected ? 2.5 : 2.1, dot);
   }
 
   @override

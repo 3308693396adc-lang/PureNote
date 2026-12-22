@@ -109,11 +109,11 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
       if (running && target != null && elapsed.inMilliseconds >= target) {
         await finish();
       }
-      await FocusForeground.sync(active);
+      unawaited(FocusForeground.sync(active));
       await refresh();
       if (!_closed) {
         WidgetsBinding.instance.addObserver(this);
-        _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+        _syncTicker();
       }
     } catch (_) {
       error = "Focus record cannot be safely read. Original file is unchanged.";
@@ -181,7 +181,8 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
     await _fs().writeStringAtomic(activePath, jsonEncode(item));
     VaultChanges.bump(_fs());
     active = item;
-    await FocusForeground.sync(active, requestPermission: true);
+    _syncTicker();
+    unawaited(FocusForeground.sync(active, requestPermission: true));
     if (!_closed) notifyListeners();
   });
 
@@ -226,7 +227,8 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
     await _fs().writeStringAtomic(activePath, jsonEncode(next));
     VaultChanges.bump(_fs());
     active = next;
-    await FocusForeground.sync(active);
+    _syncTicker();
+    unawaited(FocusForeground.sync(active));
     if (!_closed) notifyListeners();
   });
 
@@ -240,7 +242,8 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
     await _fs().writeStringAtomic(activePath, jsonEncode(next));
     VaultChanges.bump(_fs());
     active = next;
-    await FocusForeground.sync(active, requestPermission: true);
+    _syncTicker();
+    unawaited(FocusForeground.sync(active, requestPermission: true));
     if (!_closed) notifyListeners();
   });
 
@@ -276,8 +279,24 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
     await fs.writeStringAtomic(activePath, jsonEncode(item));
     VaultChanges.bump(fs);
     active = item;
-    await FocusForeground.sync(active);
+    _syncTicker();
+    unawaited(FocusForeground.sync(active));
     await refresh();
+    if (!_closed) notifyListeners();
+  });
+
+  /// Discards an in-progress (running or paused) session without writing a
+  /// completed history record to `.recording/focus/sessions/`.
+  Future<void> discard() => _serialize(() async {
+    if (!running && !paused) return;
+    final fs = _fs();
+    if (await fs.exists(activePath)) {
+      await fs.delete(activePath);
+      VaultChanges.bump(fs);
+    }
+    active = null;
+    _syncTicker();
+    unawaited(FocusForeground.sync(null));
     if (!_closed) notifyListeners();
   });
 
@@ -378,6 +397,15 @@ class FocusController extends ChangeNotifier with WidgetsBindingObserver {
     }
     loaded.sort((a, b) => '${b['endedAt']}'.compareTo('${a['endedAt']}'));
     records = loaded;
+  }
+
+  void _syncTicker() {
+    if (_closed || !running) {
+      _ticker?.cancel();
+      _ticker = null;
+      return;
+    }
+    _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
   void _tick() {

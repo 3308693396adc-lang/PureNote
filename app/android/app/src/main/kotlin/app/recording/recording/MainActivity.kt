@@ -28,7 +28,9 @@ import android.view.ActionMode
 import android.view.Display
 import android.view.KeyEvent
 import android.view.Menu
+import android.view.MenuInflater
 import android.view.MenuItem
+import android.widget.PopupMenu
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -395,6 +397,93 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private class SilentWebViewActionMode(
+        private val callback: ActionMode.Callback,
+        private val backingMenu: Menu,
+        private val inflater: MenuInflater,
+        private val onFinished: (ActionMode) -> Unit,
+    ) : ActionMode() {
+        private var finished = false
+        private var modeTitle: CharSequence? = null
+        private var modeSubtitle: CharSequence? = null
+        private var modeCustomView: View? = null
+
+        init {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                type = TYPE_FLOATING
+            }
+        }
+
+        override fun setTitle(title: CharSequence?) {
+            modeTitle = title
+        }
+
+        override fun setTitle(resId: Int) {
+            modeTitle = null
+        }
+
+        override fun setSubtitle(subtitle: CharSequence?) {
+            modeSubtitle = subtitle
+        }
+
+        override fun setSubtitle(resId: Int) {
+            modeSubtitle = null
+        }
+
+        override fun setCustomView(view: View?) {
+            modeCustomView = view
+        }
+
+        override fun invalidate() {
+            if (finished) return
+            runCatching {
+                callback.onPrepareActionMode(this, backingMenu)
+                backingMenu.clear()
+            }
+        }
+
+        override fun finish() {
+            if (finished) return
+            finished = true
+            runCatching { callback.onDestroyActionMode(this) }
+            onFinished(this)
+        }
+
+        override fun getMenu(): Menu = backingMenu
+
+        override fun getTitle(): CharSequence? = modeTitle
+
+        override fun getSubtitle(): CharSequence? = modeSubtitle
+
+        override fun getCustomView(): View? = modeCustomView
+
+        override fun getMenuInflater(): MenuInflater = inflater
+    }
+
+    private fun menuHasSelectionActions(menu: Menu?): Boolean {
+        if (menu == null) return false
+        for (i in 0 until menu.size()) {
+            val item = menu.getItem(i)
+            val id = item.itemId
+            if (id == android.R.id.copy || id == android.R.id.cut) {
+                return true
+            }
+            val title = item.title?.toString()?.trim()?.lowercase() ?: ""
+            if (title == "copy" || title == "cut" || title == "复制" || title == "剪切") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isWebViewSelectionCallback(callback: ActionMode.Callback): Boolean {
+        val cls = callback.javaClass.name.lowercase()
+        if (cls.contains("chromium") || cls.contains("webkit") || cls.contains("webview")) {
+            return true
+        }
+        return isVisibleWebViewFocused()
+    }
+
     override fun onWindowStartingActionMode(
         callback: ActionMode.Callback?,
         type: Int,
@@ -402,71 +491,37 @@ class MainActivity : FlutterActivity() {
         if (callback != null &&
             type == ActionMode.TYPE_FLOATING &&
             customWebViewSelectionMenuEnabled &&
-            isVisibleWebViewFocused()
+            isWebViewSelectionCallback(callback)
         ) {
-            val wrapped = object : ActionMode.Callback2() {
-                private var suppressedNativeBar = false
-
-                private fun menuHasSelectionActions(menu: Menu?): Boolean {
-                    if (menu == null) return false
-                    for (i in 0 until menu.size()) {
-                        val item = menu.getItem(i)
-                        val id = item.itemId
-                        if (id == android.R.id.copy || id == android.R.id.cut) {
-                            return true
+            val anchorView = window?.decorView ?: findViewById<View>(android.R.id.content)
+            if (anchorView != null) {
+                val probeMenu = PopupMenu(this, anchorView).menu
+                val silentMode = SilentWebViewActionMode(
+                    callback = callback,
+                    backingMenu = probeMenu,
+                    inflater = menuInflater,
+                    onFinished = { finishedMode ->
+                        if (activeActionMode === finishedMode) {
+                            activeActionMode = null
                         }
-                        val title = item.title?.toString()?.trim()?.lowercase() ?: ""
-                        if (title == "copy" || title == "cut" || title == "复制" || title == "剪切") {
-                            return true
-                        }
-                    }
-                    return false
-                }
-
-                private fun shouldHideNativeBar(menu: Menu?): Boolean {
-                    return customWebViewSelectionMenuEnabled &&
-                        (editorWebViewHasSelection || menuHasSelectionActions(menu))
-                }
-
-                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val keep = callback.onCreateActionMode(mode, menu)
-                    suppressedNativeBar = keep && shouldHideNativeBar(menu)
-                    if (suppressedNativeBar) {
-                        menu.clear()
-                    }
-                    return keep
-                }
-
-                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                    val changed = callback.onPrepareActionMode(mode, menu)
-                    suppressedNativeBar = shouldHideNativeBar(menu)
-                    if (suppressedNativeBar) {
-                        menu.clear()
-                    }
-                    return changed
-                }
-
-                override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                    return callback.onActionItemClicked(mode, item)
-                }
-
-                override fun onDestroyActionMode(mode: ActionMode) {
-                    suppressedNativeBar = false
-                    callback.onDestroyActionMode(mode)
-                }
-
-                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
-                    if (callback is ActionMode.Callback2) {
-                        callback.onGetContentRect(mode, view, outRect)
-                    }
-                    if (customWebViewSelectionMenuEnabled &&
-                        (suppressedNativeBar || editorWebViewHasSelection)
-                    ) {
-                        outRect.set(0, 0, 0, 0)
+                    },
+                )
+                val created = runCatching {
+                    callback.onCreateActionMode(silentMode, probeMenu)
+                }.getOrDefault(false)
+                if (created) {
+                    runCatching { callback.onPrepareActionMode(silentMode, probeMenu) }
+                    val isSelection = editorWebViewHasSelection || menuHasSelectionActions(probeMenu)
+                    if (isSelection) {
+                        probeMenu.clear()
+                        activeActionMode = silentMode
+                        // Returning a non-null ActionMode stops DecorView from spawning the
+                        // native floating toolbar (ColorOS / HyperOS / OneUI / AOSP) while
+                        // keeping Chromium's native text selection & teardrop handles intact.
+                        return silentMode
                     }
                 }
             }
-            return super.onWindowStartingActionMode(wrapped, type)
         }
         return super.onWindowStartingActionMode(callback, type)
     }

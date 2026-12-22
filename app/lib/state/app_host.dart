@@ -111,6 +111,8 @@ class AppHost {
   Future<void> chatWriteQueue = Future.value();
   FocusController? _focus;
   VaultFs? _focusFs;
+  final ValueNotifier<FocusController?> focusNotifier =
+      ValueNotifier<FocusController?>(null);
   FocusController? get focusIfInitialized => _focus;
   FocusController get focus => initializeFocus();
 
@@ -120,6 +122,9 @@ class AppHost {
       _focus?.dispose();
       _focusFs = fs;
       _focus = FocusController(() => fs)..initialize();
+      if (!_disposed) {
+        focusNotifier.value = _focus;
+      }
     }
     return _focus!;
   }
@@ -254,6 +259,8 @@ class AppHost {
     _disposed = true;
     _focus?.dispose();
     _focus = null;
+    focusNotifier.value = null;
+    focusNotifier.dispose();
     if (_ownsCloudMirror) {
       _cloudMirror?.dispose();
     }

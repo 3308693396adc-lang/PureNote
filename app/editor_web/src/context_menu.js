@@ -19,6 +19,10 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"></path><path d="m6 16 6-12 6 12"></path><path d="M8.5 11h7"></path></svg>',
   highlight:
     '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"></path><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"></path></svg>',
+  more:
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5.5" r="1.75"></circle><circle cx="12" cy="12" r="1.75"></circle><circle cx="12" cy="18.5" r="1.75"></circle></svg>',
+  back:
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path></svg>',
 }
 
 let activeMenuHandler = null
@@ -85,12 +89,69 @@ export function hideContextMenu() {
     menu.hidden = true
     menu.dataset.open = 'false'
     menu.dataset.touch = 'false'
+    menu.dataset.layout = 'vertical'
+    menu.dataset.page = 'primary'
   }
 }
 
 export function isContextMenuOpen() {
   const menu = document?.getElementById?.(CONTEXT_MENU_ID)
   return Boolean(menu && !menu.hidden && menu.dataset.open === 'true')
+}
+
+function positionMenu(menu, { x, y, anchorRect, layout, touchMode }) {
+  const isPill = layout === 'pill'
+  const mw = menu.offsetWidth || (isPill ? 280 : (touchMode ? 184 : 196))
+  const mh = menu.offsetHeight || (isPill ? 44 : 240)
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 800
+  const layoutVh = window.innerHeight || document.documentElement?.clientHeight || 600
+  const vvVh = window.visualViewport && typeof window.visualViewport.height === 'number' && window.visualViewport.height > 0
+    ? Math.round(window.visualViewport.height)
+    : layoutVh
+  const vh = Math.min(layoutVh, vvVh)
+  const pad = 10
+
+  let left
+  let top
+  if (anchorRect && Number.isFinite(anchorRect.top) && Number.isFinite(anchorRect.bottom)) {
+    const centerX = (Number.isFinite(anchorRect.left) ? anchorRect.left : 0) +
+      Math.max(0, Number.isFinite(anchorRect.width) ? anchorRect.width : 0) / 2
+    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(centerX - mw / 2)))
+    if (isPill) {
+      // System-style floating pill always sits cleanly ABOVE the selection so it
+      // never blocks the highlighted text or the two teardrop handles below.
+      const aboveTop = Math.round(anchorRect.top - mh - 12)
+      const belowTop = Math.round(anchorRect.bottom + 48)
+      if (aboveTop >= pad) {
+        top = aboveTop
+      } else if (belowTop + mh <= vh - pad) {
+        top = belowTop
+      } else {
+        top = Math.max(pad, Math.min(Math.max(pad, vh - mh - pad), aboveTop))
+      }
+    } else {
+      const handleClearance = touchMode ? 44 : 10
+      const belowTop = Math.round(anchorRect.bottom + handleClearance)
+      const aboveTop = Math.round(anchorRect.top - mh - 12)
+      if (belowTop + mh <= vh - pad) {
+        top = belowTop
+      } else if (aboveTop >= pad) {
+        top = aboveTop
+      } else {
+        const spaceBelow = Math.max(0, vh - pad - belowTop)
+        const spaceAbove = Math.max(0, anchorRect.top - 12 - pad)
+        const preferred = spaceBelow >= spaceAbove ? belowTop : aboveTop
+        top = Math.max(pad, Math.min(Math.max(pad, vh - mh - pad), preferred))
+      }
+    }
+  } else {
+    const rawX = Number.isFinite(x) ? x : 16
+    const rawY = Number.isFinite(y) ? y : 16
+    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(rawX)))
+    top = Math.max(pad, Math.min(vh - mh - pad, Math.round(rawY)))
+  }
+  menu.style.left = `${left}px`
+  menu.style.top = `${top}px`
 }
 
 export function showContextMenu({
@@ -102,16 +163,99 @@ export function showContextMenu({
   onAction,
   showShortcuts = true,
   touchMode = false,
+  layout = 'vertical',
 }) {
   const menu = ensureContextMenu()
   if (!menu || !Array.isArray(items) || !items.length) {
     hideContextMenu()
     return false
   }
-  menu.innerHTML = ''
+  const isPill = layout === 'pill'
   if (ariaLabel) menu.setAttribute('aria-label', ariaLabel)
   menu.dataset.touch = touchMode ? 'true' : 'false'
+  menu.dataset.layout = isPill ? 'pill' : 'vertical'
   activeMenuHandler = onAction
+
+  if (isPill) {
+    const actionItems = items.filter((item) => !item.divider)
+    const primaryOrder = ['annotate', 'translate', 'text-color', 'highlight', 'copy']
+    const primaryItems = []
+    const secondaryItems = []
+    for (const id of primaryOrder) {
+      const match = actionItems.find((item) => item.id === id)
+      if (match) primaryItems.push(match)
+    }
+    const primaryIds = new Set(primaryItems.map((item) => item.id))
+    for (const item of actionItems) {
+      if (!primaryIds.has(item.id)) secondaryItems.push(item)
+    }
+
+    const renderPillPage = (page) => {
+      menu.innerHTML = ''
+      menu.dataset.page = page
+      const list = page === 'more' ? secondaryItems : primaryItems
+
+      if (page === 'more') {
+        const backBtn = document.createElement('button')
+        backBtn.type = 'button'
+        backBtn.className = 'recording-pill-item recording-pill-icon-only'
+        backBtn.dataset.action = 'pill-back'
+        backBtn.setAttribute('aria-label', '返回')
+        backBtn.innerHTML = ICONS.back
+        backBtn.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          renderPillPage('primary')
+          positionMenu(menu, { x, y, anchorRect, layout, touchMode })
+        })
+        menu.appendChild(backBtn)
+      }
+
+      for (const item of list) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'recording-pill-item'
+        if (item.primary) btn.classList.add('is-primary')
+        if (item.accent === 'amber') btn.classList.add('is-amber')
+        btn.dataset.action = item.id
+        btn.setAttribute('role', 'menuitem')
+        btn.textContent = item.pillLabel || item.label
+        btn.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          const handler = activeMenuHandler
+          hideContextMenu()
+          if (typeof handler === 'function') handler(item.id)
+        })
+        menu.appendChild(btn)
+      }
+
+      if (page === 'primary' && secondaryItems.length > 0) {
+        const moreBtn = document.createElement('button')
+        moreBtn.type = 'button'
+        moreBtn.className = 'recording-pill-item recording-pill-icon-only'
+        moreBtn.dataset.action = 'pill-more'
+        moreBtn.setAttribute('aria-label', '更多')
+        moreBtn.innerHTML = ICONS.more
+        moreBtn.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          renderPillPage('more')
+          positionMenu(menu, { x, y, anchorRect, layout, touchMode })
+        })
+        menu.appendChild(moreBtn)
+      }
+    }
+
+    renderPillPage('primary')
+    menu.hidden = false
+    menu.dataset.open = 'true'
+    positionMenu(menu, { x, y, anchorRect, layout, touchMode })
+    return true
+  }
+
+  menu.innerHTML = ''
+  menu.dataset.page = 'vertical'
 
   for (const item of items) {
     if (item.divider) {
@@ -158,44 +302,6 @@ export function showContextMenu({
 
   menu.hidden = false
   menu.dataset.open = 'true'
-
-  const mw = menu.offsetWidth || (touchMode ? 184 : 196)
-  const mh = menu.offsetHeight || items.length * (touchMode ? 40 : 36)
-  const vw = window.innerWidth || document.documentElement?.clientWidth || 800
-  const layoutVh = window.innerHeight || document.documentElement?.clientHeight || 600
-  const vvVh = window.visualViewport && typeof window.visualViewport.height === 'number' && window.visualViewport.height > 0
-    ? Math.round(window.visualViewport.height)
-    : layoutVh
-  const vh = Math.min(layoutVh, vvVh)
-  const pad = 10
-
-  let left
-  let top
-  if (anchorRect && Number.isFinite(anchorRect.top) && Number.isFinite(anchorRect.bottom)) {
-    const centerX = (Number.isFinite(anchorRect.left) ? anchorRect.left : 0) +
-      Math.max(0, Number.isFinite(anchorRect.width) ? anchorRect.width : 0) / 2
-    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(centerX - mw / 2)))
-    // Keep clear of Android/iOS selection teardrop handles (~44px below selection).
-    const handleClearance = touchMode ? 44 : 10
-    const belowTop = Math.round(anchorRect.bottom + handleClearance)
-    const aboveTop = Math.round(anchorRect.top - mh - 12)
-    if (belowTop + mh <= vh - pad) {
-      top = belowTop
-    } else if (aboveTop >= pad) {
-      top = aboveTop
-    } else {
-      const spaceBelow = Math.max(0, vh - pad - belowTop)
-      const spaceAbove = Math.max(0, anchorRect.top - 12 - pad)
-      const preferred = spaceBelow >= spaceAbove ? belowTop : aboveTop
-      top = Math.max(pad, Math.min(Math.max(pad, vh - mh - pad), preferred))
-    }
-  } else {
-    const rawX = Number.isFinite(x) ? x : 16
-    const rawY = Number.isFinite(y) ? y : 16
-    left = Math.max(pad, Math.min(vw - mw - pad, Math.round(rawX)))
-    top = Math.max(pad, Math.min(vh - mh - pad, Math.round(rawY)))
-  }
-  menu.style.left = `${left}px`
-  menu.style.top = `${top}px`
+  positionMenu(menu, { x, y, anchorRect, layout, touchMode })
   return true
 }
