@@ -1,2 +1,2 @@
-#define AppVersion "1.0.4"
-#define AppBuild 218
+#define AppVersion "1.0.7"
+#define AppBuild 222

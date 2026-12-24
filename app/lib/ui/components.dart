@@ -3201,38 +3201,43 @@ class _SpringSegmentedPillState<T> extends State<SpringSegmentedPill<T>>
           clipBehavior: Clip.none,
           children: [
             Positioned.fill(
-              child: AnimatedBuilder(
-                animation: _posController,
-                builder: (context, child) {
-                  final raw = _posController.value;
-                  final clamped = count <= 1
-                      ? 0.0
-                      : raw.clamp(-0.08, (count - 1) + 0.08);
-                  final alignX =
-                      count <= 1 ? 0.0 : -1.0 + 2.0 * (clamped / (count - 1));
-                  return Align(
-                    alignment: Alignment(alignX, 0),
-                    child: FractionallySizedBox(
-                      widthFactor: 1 / count,
-                      heightFactor: 1.0,
+              child: FractionallySizedBox(
+                alignment: AlignmentDirectional.centerStart,
+                widthFactor: 1 / count,
+                heightFactor: 1,
+                child: AnimatedBuilder(
+                  animation: _posController,
+                  builder: (context, child) {
+                    final offset = count <= 1
+                        ? 0.0
+                        : _posController.value.clamp(-.08, count - 1 + .08);
+                    return FractionalTranslation(
+                      translation: Offset(
+                        Directionality.of(context) == TextDirection.rtl
+                            ? -offset
+                            : offset,
+                        0,
+                      ),
                       child: child,
+                    );
+                  },
+                  child: RepaintBoundary(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: thumbFill,
+                        borderRadius: BorderRadius.circular(widget.thumbRadius),
+                        border: Border.all(
+                          color: dark
+                              ? Colors.white.withValues(alpha: .10)
+                              : paper.tokens.borderRgb.withValues(alpha: .14),
+                          width: .85,
+                        ),
+                        boxShadow:
+                            widget.thumbShadows ?? paper.waterDropThumbShadows,
+                      ),
+                      child: const SizedBox.expand(),
                     ),
-                  );
-                },
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: thumbFill,
-                    borderRadius: BorderRadius.circular(widget.thumbRadius),
-                    border: Border.all(
-                      color: dark
-                          ? Colors.white.withValues(alpha: 0.10)
-                          : paper.tokens.borderRgb.withValues(alpha: 0.14),
-                      width: 0.85,
-                    ),
-                    boxShadow:
-                        widget.thumbShadows ?? paper.waterDropThumbShadows,
                   ),
-                  child: const SizedBox.expand(),
                 ),
               ),
             ),
@@ -3331,6 +3336,7 @@ class CloudGlassPanel extends StatelessWidget {
   const CloudGlassPanel({
     super.key,
     required this.child,
+    this.librarySurface = false,
     this.headerLeading,
     this.headerTrailing,
     this.radius = 22.0,
@@ -3342,6 +3348,7 @@ class CloudGlassPanel extends StatelessWidget {
   });
 
   final Widget child;
+  final bool librarySurface;
   final Widget? headerLeading;
   final Widget? headerTrailing;
   final double radius;
@@ -3405,7 +3412,9 @@ class CloudGlassPanel extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [paper.surfacePanelTop, paper.surfacePanelBottom],
+          colors: librarySurface
+              ? [paper.tokens.libraryCardTop, paper.tokens.surfaceCardBottom]
+              : [paper.surfacePanelTop, paper.surfacePanelBottom],
         ),
         borderRadius: borderRadius,
         boxShadow: paper.waterDropCardShadows,
@@ -4730,7 +4739,7 @@ class PureSectionFloatingIsland extends StatelessWidget {
           innerPadding: const EdgeInsets.all(3.5),
           thumbColor: paper.slotThumbFill,
           thumbShadows: paper.waterDropThumbShadows,
-          activeTextColor: paper.ink,
+          activeTextColor: paper.tokens.accentText,
           inactiveTextColor: paper.inkMuted,
           activeFontWeight: FontWeight.w600,
           selected: activeSection,

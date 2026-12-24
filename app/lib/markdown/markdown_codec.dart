@@ -1,5 +1,6 @@
 import '../model/document.dart';
 import '../model/recording_marks.dart';
+import '../vault/note_videos.dart';
 
 class ParsedNote {
   const ParsedNote({
@@ -506,13 +507,15 @@ List<TableCell> _splitRow(String line) {
       .toList();
 }
 
-ImageBlock? _parseImage(String line) {
+Block? _parseImage(String line) {
   final match = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$').firstMatch(line.trim());
   if (match == null) return null;
-  return ImageBlock(
-    alt: match.group(1)!,
-    src: Uri.decodeFull(match.group(2)!.trim()),
-  );
+  final alt = match.group(1)!;
+  final src = Uri.decodeFull(match.group(2)!.trim());
+  if (isVideoAssetPath(src)) {
+    return VideoBlock(src: src, title: alt);
+  }
+  return ImageBlock(alt: alt, src: src);
 }
 
 String _writeBlock(Block block) {
@@ -530,6 +533,10 @@ String _writeBlock(Block block) {
   if (block is ImageBlock) {
     final alt = block.alt.replaceAll('[', r'\[').replaceAll(']', r'\]');
     return '![$alt](${Uri.encodeFull(block.src)})';
+  }
+  if (block is VideoBlock) {
+    final title = block.title.replaceAll('[', r'\[').replaceAll(']', r'\]');
+    return '![$title](${Uri.encodeFull(block.src)})';
   }
   if (block is TableBlock) return _writeTable(block);
   return '';

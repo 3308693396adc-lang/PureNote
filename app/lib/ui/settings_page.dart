@@ -217,6 +217,50 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _resolveSyncProtectionKeepLocal(bool zh) async {
+    final sync = host.pureCloudSync;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(zh ? '保留本地并合并同步' : 'Keep local & merge sync'),
+        content: Text(
+          zh
+              ? '将以无损双向并集方式重新合并同步：保留本机与云端的所有现有笔记和文件（不删除任何一端的文件，同名异版本自动保留冲突副本），并重新对齐同步基线后恢复自动同步。'
+              : 'Perform a lossless two-way union merge: keep every existing file on both this device and the cloud (never deleting from either side, preserving conflict copies), reset the local sync baseline, and resume automatic sync.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(zh ? '合并并恢复同步' : 'Merge & resume'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      final report = await sync.resolveProtectionKeepLocal();
+      if (mounted && report != null) {
+        _toast(
+          zh
+              ? '合并同步完成：上传 ${report.uploaded} · 拉取 ${report.downloaded} · 共 ${report.totalFiles} 份文件'
+              : 'Merged sync complete: ↑${report.uploaded} ↓${report.downloaded} (${report.totalFiles} files)',
+          localize: false,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _toast(
+          zh ? '合并同步未完成，请稍后重试' : 'Merge sync did not finish. Please retry.',
+          localize: false,
+        );
+      }
+    }
+  }
+
   void _startPureCloudSyncInBackground() {
     if (_busy || host.pureCloudSync.isManualSyncing) return;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -1043,11 +1087,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     if (!sync.isSyncing)
                       Align(
                         alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          key: const ValueKey('restore-missing-drive-files'),
-                          onPressed: () => _restoreMissingFiles(zh),
-                          icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                          label: Text(zh ? '找回云端文件' : 'Recover cloud files'),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            TextButton.icon(
+                              key: const ValueKey('restore-missing-drive-files'),
+                              onPressed: () => _restoreMissingFiles(zh),
+                              icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                              label: Text(zh ? '找回云端文件' : 'Recover cloud files'),
+                            ),
+                            if (failed && (sync.lastError?.contains('同步保护') ?? false))
+                              TextButton.icon(
+                                key: const ValueKey('resolve-sync-protection-keep-local'),
+                                onPressed: () => _resolveSyncProtectionKeepLocal(zh),
+                                icon: const Icon(Icons.merge_rounded, size: 18),
+                                label: Text(zh ? '保留本地并合并同步' : 'Keep local & merge'),
+                              ),
+                          ],
                         ),
                       ),
                     if (last != null)

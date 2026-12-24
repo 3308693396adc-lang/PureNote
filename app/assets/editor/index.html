@@ -225,6 +225,82 @@
       user-select: none;
     }
     .recording-image-selected > .recording-image-resize { display: block; }
+    .recording-video-block {
+      display: block;
+      position: relative;
+      width: min(100%, 640px);
+      max-width: 100%;
+      margin: 0.9em 0 1.2em;
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+    }
+    .recording-video-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px 6px 12px;
+      background: var(--bubble-bg);
+      border-bottom: 1px solid var(--line);
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .recording-video-title {
+      flex: 1;
+      min-width: 0;
+      font-family: var(--doc-font);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--bubble-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .recording-video-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .recording-video-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--bubble-muted);
+      cursor: pointer;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+    .recording-video-btn:hover {
+      background: var(--bubble-hover);
+      color: var(--bubble-ink);
+    }
+    .recording-video-btn.is-danger:hover {
+      background: rgba(220, 38, 38, 0.12);
+      color: #dc2626;
+    }
+    :root[data-theme="dark"] .recording-video-btn.is-danger:hover {
+      color: #f87171;
+    }
+    .recording-video-block > video {
+      display: block;
+      width: 100%;
+      max-height: 460px;
+      background: #0b0f17;
+      outline: none;
+    }
+    .recording-video-resize {
+      right: 6px;
+      bottom: 44px;
+    }
     .recording-image-popover {
       position: fixed;
       z-index: 80;

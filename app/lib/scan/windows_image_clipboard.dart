@@ -242,3 +242,43 @@ Future<Uint8List?> readImageFromWindowsClipboard() async {
     return Uint8List.fromList(img.encodePng(decoded));
   });
 }
+
+/// Reads copied local file paths (`CF_HDROP`, e.g. from Windows File Explorer
+/// `Ctrl+C` on video or image files) from the Windows system clipboard.
+Future<List<String>> readFilePathsFromWindowsClipboard() async {
+  if (!Platform.isWindows) return const [];
+  var opened = false;
+  for (var attempt = 0; attempt < 4; attempt++) {
+    if (OpenClipboard(NULL) != 0) {
+      opened = true;
+      break;
+    }
+    await Future<void>.delayed(Duration(milliseconds: 20 * (attempt + 1)));
+  }
+  if (!opened) return const [];
+  final paths = <String>[];
+  try {
+    if (IsClipboardFormatAvailable(CF_HDROP) == 0) return const [];
+    final hDrop = GetClipboardData(CF_HDROP);
+    if (hDrop == 0) return const [];
+    final count = DragQueryFile(hDrop, 0xFFFFFFFF, nullptr, 0);
+    if (count <= 0 || count > 64) return const [];
+    for (var i = 0; i < count; i++) {
+      final needed = DragQueryFile(hDrop, i, nullptr, 0);
+      if (needed <= 0 || needed > 4096) continue;
+      final buf = wsalloc(needed + 1);
+      try {
+        final written = DragQueryFile(hDrop, i, buf, needed + 1);
+        if (written > 0) {
+          final path = buf.toDartString(length: written).trim();
+          if (path.isNotEmpty) paths.add(path);
+        }
+      } finally {
+        calloc.free(buf);
+      }
+    }
+  } finally {
+    CloseClipboard();
+  }
+  return paths;
+}

@@ -240,9 +240,22 @@ class _LibraryBrowserState extends State<LibraryBrowser>
   void didUpdateWidget(LibraryBrowser old) {
     super.didUpdateWidget(old);
     if (old.viewKey != widget.viewKey && _drag == null) {
-      _navigation.forward(from: 0);
+      // The desktop workspace already moves the page. A second motion here
+      // also slid the grid when the sidebar changed its column count.
+      if (MediaQuery.disableAnimationsOf(context) || _desktop) {
+        _navigation.value = 1;
+      } else {
+        _navigation.forward(from: 0);
+      }
     }
   }
+
+  bool get _desktop => switch (Theme.of(context).platform) {
+    TargetPlatform.windows ||
+    TargetPlatform.linux ||
+    TargetPlatform.macOS => true,
+    _ => false,
+  };
 
   void _tick(Duration elapsed) {
     final dt = (elapsed - _lastTick).inMicroseconds / 1000000;
@@ -445,7 +458,7 @@ class _LibraryBrowserState extends State<LibraryBrowser>
     );
   }
 
-  List<_BrowserRow> _buildRows() {
+  ({int length, _BrowserRow Function(int) at}) _buildRows() {
     final rows = <_BrowserRow>[];
     if (widget.masthead != null) {
       rows.add(_MastheadRow(widget.masthead!));
@@ -460,7 +473,7 @@ class _LibraryBrowserState extends State<LibraryBrowser>
       if (widget.footer != null) {
         rows.add(_FooterRow(widget.footer!));
       }
-      return rows;
+      return (length: rows.length, at: rows.elementAt);
     }
 
     if (widget.splitBooksAndNotes) {
@@ -530,28 +543,31 @@ class _LibraryBrowserState extends State<LibraryBrowser>
       if (widget.footer != null) {
         rows.add(_FooterRow(widget.footer!));
       }
-      return rows;
+      return (length: rows.length, at: rows.elementAt);
     }
 
+    // Let ListView request the visible cells. The common shelf path previously
+    // allocated a row, list and index wrapper for every document on each build.
+    final items = widget.items;
+    final footer = widget.footer;
     final cols = widget.columns.clamp(1, 6);
-    for (var start = 0; start < widget.items.length; start += cols) {
-      final end = (start + cols).clamp(0, widget.items.length);
-      rows.add(
-        _GridChunkRow(
-          cells: [
-            for (var idx = start; idx < end; idx++)
-              _IndexedItem(idx, widget.items[idx]),
-          ],
-          columns: cols,
-          includeTailSlot: end == widget.items.length,
-          tailSlotIndex: widget.items.length,
-        ),
+    final chunks = (items.length + cols - 1) ~/ cols;
+    _BrowserRow rowAt(int index) {
+      if (index < rows.length) return rows[index];
+      final start = (index - rows.length) * cols;
+      if (start >= items.length) return _FooterRow(footer!);
+      final end = math.min(start + cols, items.length);
+      return _GridChunkRow(
+        cells: [
+          for (var idx = start; idx < end; idx++) _IndexedItem(idx, items[idx]),
+        ],
+        columns: cols,
+        includeTailSlot: end == items.length,
+        tailSlotIndex: items.length,
       );
     }
-    if (widget.footer != null) {
-      rows.add(_FooterRow(widget.footer!));
-    }
-    return rows;
+
+    return (length: rows.length + chunks + (footer == null ? 0 : 1), at: rowAt);
   }
 
   Widget _buildInteractiveItem(
@@ -653,10 +669,7 @@ class _LibraryBrowserState extends State<LibraryBrowser>
 
   @override
   Widget build(BuildContext context) {
-    final desktop =
-        Theme.of(context).platform == TargetPlatform.windows ||
-        Theme.of(context).platform == TargetPlatform.linux ||
-        Theme.of(context).platform == TargetPlatform.macOS;
+    final desktop = _desktop;
     final paper = PaperPalette.of(context);
     final rows = _buildRows();
 
@@ -738,7 +751,7 @@ class _LibraryBrowserState extends State<LibraryBrowser>
                           : const EdgeInsets.fromLTRB(16, 10, 16, 112)),
                   itemCount: rows.length,
                   itemBuilder: (context, i) {
-                    final row = rows[i];
+                    final row = rows.at(i);
                     return _wrapCanvasWidth(switch (row) {
                       _MastheadRow(:final child) => child,
                       _FooterRow(:final child) => child,

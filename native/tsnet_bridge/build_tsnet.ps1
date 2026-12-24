@@ -1,6 +1,6 @@
 param(
-    [string]$GoBin = 'go',
-    [string]$NdkRoot = $env:NDK_HOME,
+    [string]$GoBin = 'F:\dev\go\bin\go.exe',
+    [string]$NdkRoot = 'F:\dev\android-sdk\ndk\28.2.13676358',
     [string]$ZigBin = '',
     [string]$OutDir = '',
     [switch]$SkipWindows,
@@ -15,9 +15,9 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 New-Item -ItemType Directory -Path (Join-Path $OutDir 'windows-x64') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $OutDir 'android-arm64-v8a') -Force | Out-Null
 
-if (-not $env:GOPATH) { $env:GOPATH = Join-Path $env:TEMP 'purenote-gopath' }
-if (-not $env:GOMODCACHE) { $env:GOMODCACHE = Join-Path $env:GOPATH 'pkg\mod' }
-if (-not $env:GOCACHE) { $env:GOCACHE = Join-Path $env:TEMP 'purenote-gocache' }
+$env:GOPATH = 'F:\dev\go-cache\gopath'
+$env:GOMODCACHE = 'F:\dev\go-cache\pkg\mod'
+$env:GOCACHE = 'F:\dev\go-cache\build'
 $env:GOPROXY = 'https://goproxy.cn,https://proxy.golang.org,direct'
 $env:PATH = "$(Split-Path -Parent $GoBin);$env:PATH"
 
@@ -101,8 +101,8 @@ function Resolve-ZigBin {
         return $Requested
     }
     $candidates = @(
-        
-        
+        'F:\dev\zig\zig.exe',
+        (Get-ChildItem 'F:\dev\zig' -Recurse -Filter 'zig.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName),
         (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter 'zig.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName),
         (Get-Command zig -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
     )

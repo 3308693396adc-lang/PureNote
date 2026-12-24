@@ -11,6 +11,7 @@ class LibraryReadingOrder {
   static const _path = '.recording/cache/library_reading_order.json';
   final _opened = <String, int>{};
   final _slots = <String, int>{};
+  int _lastOpenedMicros = 0;
   Future<void>? _loading;
   Future<void>? _writes;
   bool _loaded = false;
@@ -18,8 +19,19 @@ class LibraryReadingOrder {
 
   bool get isLoaded => _loaded;
 
+  int _nextOpenedMicros() {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    final next = now > _lastOpenedMicros ? now : _lastOpenedMicros + 1;
+    _lastOpenedMicros = next;
+    return next;
+  }
+
+  /// Explicit local open timestamp in microseconds, or `null` if never opened
+  /// directly on this device.
+  int? openedTimeOf(LibraryItem item) => _opened[item.readingKey];
+
   void markOpenedInMemory(LibraryItem item) {
-    _opened[item.readingKey] = DateTime.now().microsecondsSinceEpoch;
+    _opened[item.readingKey] = _nextOpenedMicros();
   }
 
   Future<void> load() async {
@@ -38,6 +50,9 @@ class LibraryReadingOrder {
         return;
       }
       _opened.addAll(Map<String, int>.from(data['opened'] as Map));
+      for (final ts in _opened.values) {
+        if (ts > _lastOpenedMicros) _lastOpenedMicros = ts;
+      }
       _slots.addAll(Map<String, int>.from(data['slots'] as Map));
     } catch (_) {
       // Preserve an unknown or damaged cache and allow in-session browsing.
@@ -77,7 +92,7 @@ class LibraryReadingOrder {
   }) async {
     await load();
     if (opened != null) {
-      _opened[opened.readingKey] = DateTime.now().microsecondsSinceEpoch;
+      _opened[opened.readingKey] = _nextOpenedMicros();
     }
     for (var i = 0; i < siblings.length; i++) {
       if (siblings[i].mindMap != null) _slots[siblings[i].readingKey] = i;

@@ -160,6 +160,11 @@ Uint8List buildAiResponseDocxBytes(String markdown) {
           ? '[图片：${block.alt.trim()}] ${block.src}'
           : '[图片] ${block.src}';
       safeBlocks.add(ParagraphBlock(inlines: [TextRun(label.trim())]));
+    } else if (block is VideoBlock) {
+      final label = block.title.trim().isNotEmpty
+          ? '[视频：${block.title.trim()}] ${block.src}'
+          : '[视频] ${block.src}';
+      safeBlocks.add(ParagraphBlock(inlines: [TextRun(label.trim())]));
     } else {
       safeBlocks.add(block);
     }

@@ -53,15 +53,15 @@ class NoteImageLayout {
     if (_images.isEmpty) return html;
     final root = dom.Element.tag('div')..innerHtml = html;
     final ordinals = <String, int>{};
-    for (final image in root.querySelectorAll('img')) {
+    for (final media in root.querySelectorAll('img, video')) {
       final src =
-          image.attributes['data-vault-src'] ?? image.attributes['src'] ?? '';
+          media.attributes['data-vault-src'] ?? media.attributes['src'] ?? '';
       final ordinal = ordinals.update(src, (n) => n + 1, ifAbsent: () => 0);
       final saved = _images
           .where((entry) => entry['src'] == src && entry['ordinal'] == ordinal)
           .firstOrNull;
       if (saved != null) {
-        image.attributes['data-recording-width'] = '${saved['width']}';
+        media.attributes['data-recording-width'] = '${saved['width']}';
       }
     }
     return root.innerHtml;
@@ -74,8 +74,11 @@ class NoteImageLayout {
       );
     }
     // Fast path: skip full HTML DOM parsing on every auto-save when the note
-    // contains no <img> tags at all.
-    if (!html.contains('<img') && !html.contains('<IMG')) {
+    // contains no <img> or <video> tags at all.
+    if (!html.contains('<img') &&
+        !html.contains('<IMG') &&
+        !html.contains('<video') &&
+        !html.contains('<VIDEO')) {
       if (_images.isEmpty) return;
       final data = {..._extra, 'schema': 1, 'images': const <Map<String, dynamic>>[]};
       await fs.writeStringAtomic(path, jsonEncode(data));
@@ -86,12 +89,12 @@ class NoteImageLayout {
     final root = dom.Element.tag('div')..innerHtml = html;
     final ordinals = <String, int>{};
     final next = <Map<String, dynamic>>[];
-    for (final image in root.querySelectorAll('img')) {
+    for (final media in root.querySelectorAll('img, video')) {
       final src =
-          image.attributes['data-vault-src'] ?? image.attributes['src'] ?? '';
+          media.attributes['data-vault-src'] ?? media.attributes['src'] ?? '';
       final ordinal = ordinals.update(src, (n) => n + 1, ifAbsent: () => 0);
       final width = double.tryParse(
-        image.attributes['data-recording-width'] ?? '',
+        media.attributes['data-recording-width'] ?? '',
       );
       if (width == null || !width.isFinite || width < 48 || width > 8192) {
         continue;

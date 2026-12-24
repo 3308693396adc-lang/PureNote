@@ -25,29 +25,32 @@ List<Block> htmlToBlocks(String html, {bool allowRichTable = false}) {
   return _readNodes(fragment.nodes, allowRichTable: allowRichTable);
 }
 
-/// Rewrites image `src` to a display URL while leaving `data-vault-src` as the stored path.
+/// Rewrites image & video `src` to a display URL while leaving `data-vault-src`
+/// as the stored path.
 String htmlForEditor(String html, String Function(String vaultSrc) urlFor) {
-  return html.replaceAllMapped(RegExp(r'<img\b[^>]*>', caseSensitive: false), (
-    match,
-  ) {
-    final tag = match.group(0)!;
-    final vault = RegExp(r'data-vault-src="([^"]*)"').firstMatch(tag)?.group(1);
-    if (vault == null ||
-        vault.isEmpty ||
-        vault.startsWith('data:') ||
-        vault.startsWith('http://') ||
-        vault.startsWith('https://')) {
-      return tag;
-    }
-    final url = _escape(urlFor(vault));
-    if (RegExp(r'\bsrc="').hasMatch(tag)) {
-      return tag.replaceFirst(RegExp(r'\bsrc="[^"]*"'), 'src="$url"');
-    }
-    return tag.replaceFirst(
-      RegExp(r'<img', caseSensitive: false),
-      '<img src="$url"',
-    );
-  });
+  return html.replaceAllMapped(
+    RegExp(r'<(img|video)\b[^>]*>', caseSensitive: false),
+    (match) {
+      final tag = match.group(0)!;
+      final tagName = match.group(1)!;
+      final vault = RegExp(r'data-vault-src="([^"]*)"').firstMatch(tag)?.group(1);
+      if (vault == null ||
+          vault.isEmpty ||
+          vault.startsWith('data:') ||
+          vault.startsWith('http://') ||
+          vault.startsWith('https://')) {
+        return tag;
+      }
+      final url = _escape(urlFor(vault));
+      if (RegExp(r'\bsrc="').hasMatch(tag)) {
+        return tag.replaceFirst(RegExp(r'\bsrc="[^"]*"'), 'src="$url"');
+      }
+      return tag.replaceFirst(
+        RegExp('<$tagName', caseSensitive: false),
+        '<$tagName src="$url"',
+      );
+    },
+  );
 }
 
 int _writeList(
@@ -192,6 +195,19 @@ void _writeLeaf(Block block, StringBuffer out) {
         : '';
     out.write(
       '<img src="$src" alt="${_escape(block.alt)}" data-vault-src="$src"$widthAttr>',
+    );
+    return;
+  }
+  if (block is VideoBlock) {
+    final src = _escape(block.src);
+    final titleAttr = block.title.isNotEmpty
+        ? ' data-title="${_escape(block.title)}"'
+        : '';
+    final widthAttr = block.widthPx != null && block.widthPx! > 24
+        ? ' data-recording-width="${block.widthPx!.round()}"'
+        : '';
+    out.write(
+      '<video src="$src" data-vault-src="$src"$titleAttr$widthAttr controls playsinline preload="metadata"></video>',
     );
     return;
   }
@@ -433,6 +449,25 @@ List<Block> _readElement(Element element, {bool allowRichTable = false}) {
           widthPx: widthPx,
         ),
       ];
+    case 'video':
+      final src =
+          element.attributes['data-vault-src'] ??
+          element.attributes['src'] ??
+          '';
+      if (src.isEmpty || src.startsWith('data:')) return const [];
+      final widthPx = double.tryParse(
+        element.attributes['data-recording-width'] ?? '',
+      );
+      return [
+        VideoBlock(
+          src: src,
+          title:
+              element.attributes['data-title'] ??
+              element.attributes['title'] ??
+              '',
+          widthPx: widthPx,
+        ),
+      ];
     case 'ul':
     case 'ol':
       final task = element.attributes['data-type'] == 'taskList';
@@ -455,7 +490,7 @@ List<Block> _readElement(Element element, {bool allowRichTable = false}) {
 }
 
 List<Block> _readList(Element list, ListKind kind, int indent) {
-  if (list.querySelector('img') != null) {
+  if (list.querySelector('img, video') != null) {
     throw UnsupportedError("Images inside lists cannot be safely saved. Move them outside the list.");
   }
   final blocks = <Block>[];
@@ -501,7 +536,7 @@ List<Block> _readList(Element list, ListKind kind, int indent) {
 
 List<Block> _readTableBlocks(Element table, {required bool allowRichTable}) {
   if (!allowRichTable &&
-      table.querySelector('img, table, ul, ol, blockquote, pre') != null) {
+      table.querySelector('img, video, table, ul, ol, blockquote, pre') != null) {
     throw UnsupportedError("Images or nested content inside tables cannot be safely saved. Move them outside the table.");
   }
   final extractedImages = <ImageBlock>[];

@@ -136,6 +136,15 @@ class ImageBlock extends Block {
   final double? widthPx;
 }
 
+class VideoBlock extends Block {
+  const VideoBlock({required this.src, this.title = '', this.widthPx});
+
+  /// Vault-relative path, such as `assets/clip.mp4`.
+  final String src;
+  final String title;
+  final double? widthPx;
+}
+
 class TableCell {
   const TableCell({
     this.inlines = const [],

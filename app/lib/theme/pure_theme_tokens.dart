@@ -154,12 +154,17 @@ class PureThemeTokens {
   // Translucent optical surface tokens with spec-defined opacities (§4.4 & §4.5).
   Color get surfaceCardTop =>
       surfaceCardTopSolid.withValues(alpha: isDark ? 0.86 : 0.94);
+  // The library sits on a tinted stage. Use Cloud's quiet card gradient
+  // here while keeping the brighter editor and document surface intact.
+  Color get libraryCardTop => isDark || isNeutral
+      ? surfaceCardTop
+      : _mixRgb(Colors.white, tintSeed, .115).withValues(alpha: .94);
   Color get surfaceCardBottom =>
       surfaceCardBottomSolid.withValues(alpha: isDark ? 0.80 : 0.88);
   Color get surfacePanelTop =>
-      surfacePanelTopSolid.withValues(alpha: isDark ? 0.84 : 0.90);
+      surfacePanelTopSolid.withValues(alpha: isDark ? 0.84 : 0.91);
   Color get surfacePanelBottom =>
-      surfacePanelBottomSolid.withValues(alpha: isDark ? 0.78 : 0.83);
+      surfacePanelBottomSolid.withValues(alpha: isDark ? 0.78 : 0.84);
   Color get surfaceElevatedTop =>
       surfaceElevatedTopSolid.withValues(alpha: isDark ? 0.98 : 0.985);
   Color get surfaceElevatedBottom =>
@@ -275,12 +280,12 @@ class PureThemeTokens {
       final surfacePanelTopSolid = _mixRgb(
         white,
         tintSeed,
-        isNeutral ? 0.022 : 0.065,
+        isNeutral ? 0.022 : 0.145,
       );
       final surfacePanelBottomSolid = _mixRgb(
         white,
         tintSeed,
-        isNeutral ? 0.055 : 0.155,
+        isNeutral ? 0.055 : 0.245,
       );
       final surfaceElevatedTopSolid = _mixRgb(
         white,
@@ -316,9 +321,10 @@ class PureThemeTokens {
           ? const Color.fromARGB(255, 64, 72, 86)
           : _hslToRgb(hueA, _clampDouble(sEnv * 0.68, 0.44, 0.70), 0.45);
       final iconTrayBg = _mixRgb(white, tintSeed, isNeutral ? 0.080 : 0.165);
-      final selectedFill = _mixRgb(white, tintSeed, isNeutral ? 0.065 : 0.145);
+      final selectedFill = _mixRgb(white, tintSeed, isNeutral ? 0.065 : 0.225);
 
-      const textPrimary = Color(0xFF182032);
+      const ink = Color(0xFF182032);
+      final textPrimary = isNeutral ? ink : _mixRgb(ink, accentText, .45);
       final textSecondary = isNeutral
           ? const Color.fromARGB(255, 96, 104, 118)
           : _mixRgb(const Color.fromARGB(255, 94, 106, 126), shadowRgb, 0.22);
@@ -441,7 +447,8 @@ class PureThemeTokens {
       isNeutral ? 0.12 : 0.22,
     );
 
-    const textPrimary = Color(0xFFF1F5FF);
+    const ink = Color(0xFFF1F5FF);
+    final textPrimary = isNeutral ? ink : _mixRgb(ink, accentText, .24);
     final textSecondary = isNeutral
         ? const Color.fromARGB(255, 156, 163, 175)
         : _mixRgb(const Color.fromARGB(255, 150, 162, 180), borderRgb, 0.18);

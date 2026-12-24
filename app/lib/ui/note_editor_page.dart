@@ -5,6 +5,7 @@ import '../scan/note_image_recognizer.dart';
 import '../scan/scan_service.dart';
 import '../scan/windows_image_clipboard.dart';
 import '../vault/note_images.dart';
+import '../vault/note_videos.dart';
 import '../vault/note_image_layout.dart';
 import 'image_recognize_dialog.dart';
 import 'note_image_viewer.dart';
@@ -219,6 +220,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   double? _resumeSourceScrollOffset;
   var _disposed = false;
   var _scrolledPastTitle = false;
+  var _startedUntitled = false;
   DateTime? _titleFoldChangedAt;
   NoteReadingPosition? _savedPosition;
   NoteReadingPosition? _latestPosition;
@@ -265,10 +267,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       },
     );
     _path = widget.relativePath;
-    _title.addListener(() {
-      widget.host.session.title = _title.text;
-      if (!_loading && !_protected) _markDirty();
-    });
     _titleFocus.addListener(_titleFocusChanged);
     _sourceFocus.addListener(_titleFocusChanged);
     _sourceScroll.addListener(() => _onNativeScroll(_sourceScroll));
@@ -1054,7 +1052,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         _starred = note.starred;
         _protected = note.protected;
         _reasons = note.reasons;
-        _title.text = note.title;
+        _startedUntitled = note.generatedTitle;
+        _title.text = note.editableTitle;
         _source.text = note.markdown;
       }
       if (!_isDocx && _noteId.isNotEmpty) {
@@ -1211,8 +1210,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       _starred = refreshed.starred;
       _protected = refreshed.protected;
       _reasons = refreshed.reasons;
-      if (_title.text != refreshed.title) {
-        _title.text = refreshed.title;
+      if (_title.text != refreshed.editableTitle) {
+        _title.text = refreshed.editableTitle;
+        widget.host.session.title = _title.text;
       }
       _source.text = refreshed.markdown;
       if (_ready && !_protected && !_sourceMode) {
@@ -1341,6 +1341,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _initialPositionRestoring = false;
     _hasUserNavigatedPosition = true;
     if (isTop) {
+      if (_startedUntitled && _editorFocused && _title.text.trim().isNotEmpty) {
+        _blurBodyEditorForNativeInput();
+        setState(() {});
+      }
       _setScrolledPastTitle(false, force: true);
     }
     if (_protected) {
@@ -1758,6 +1762,31 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       if (at is int && at >= 0) unawaited(_confirmTableRemoval(at));
     } else if (message.type == 'paste-image') {
       unawaited(_pasteImage('${message.data['dataUrl'] ?? ''}'));
+    } else if (message.type == 'paste-video') {
+      unawaited(
+        _pasteVideo(
+          dataUrl: '${message.data['dataUrl'] ?? ''}',
+          fileName: '${message.data['name'] ?? ''}',
+          mimeType: '${message.data['mime'] ?? ''}',
+        ),
+      );
+    } else if (message.type == 'paste-clipboard-files') {
+      unawaited(
+        _pasteFilesFromClipboard(
+          preferVideo: message.data['preferVideo'] == true,
+        ),
+      );
+    } else if (message.type == 'video-open') {
+      final rawAt = message.data['at'];
+      final at = rawAt is num ? rawAt.toInt() : null;
+      if (at == null) return;
+      unawaited(
+        _videoAction(
+          '${message.data['src'] ?? ''}',
+          at,
+          action: '${message.data['action'] ?? 'external'}',
+        ),
+      );
     } else if (message.type == 'image-open') {
       final rawAt = message.data['at'];
       final at = rawAt is num ? rawAt.toInt() : null;
@@ -1919,12 +1948,116 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
+  Future<void> _pasteVideo({
+    required String dataUrl,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    if (_imageBusy || _protected || _sourceMode || !_handle.ready) return;
+    setState(() => _imageBusy = true);
+    try {
+      final comma = dataUrl.indexOf(',');
+      if (comma < 0) return;
+      final bytes = base64Decode(dataUrl.substring(comma + 1));
+      await _insertVideoBytes(
+        bytes,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+    } catch (error) {
+      if (mounted) _toast('$error', localize: true);
+    } finally {
+      if (mounted) setState(() => _imageBusy = false);
+    }
+  }
+
+  Future<bool> _pasteFilesFromClipboard({bool preferVideo = false}) async {
+    if (_imageBusy || _protected || _sourceMode || !_handle.ready) return false;
+    if (!Platform.isWindows) {
+      if (preferVideo && mounted) {
+        final zh = Localizations.localeOf(context).languageCode == 'zh';
+        _toast(
+          zh ? '视频较大，请点击底部工具栏「视频」按钮导入' : 'Video is large; use the Video button to import.',
+          localize: false,
+        );
+      }
+      return false;
+    }
+    final paths = await readFilePathsFromWindowsClipboard();
+    if (!mounted || paths.isEmpty) {
+      if (preferVideo && mounted) {
+        final zh = Localizations.localeOf(context).languageCode == 'zh';
+        _toast(
+          zh ? '视频超过剪贴板直贴限制，请点击底部「视频」按钮导入' : 'Use the Video button to import large videos.',
+          localize: false,
+        );
+      }
+      return false;
+    }
+    final videoPaths = <String>[];
+    final imagePaths = <String>[];
+    for (final rawPath in paths) {
+      final lower = rawPath.toLowerCase();
+      if (isVideoAssetPath(lower)) {
+        videoPaths.add(rawPath);
+      } else if (RegExp(r'\.(png|jpe?g|gif|webp|bmp)$').hasMatch(lower)) {
+        imagePaths.add(rawPath);
+      }
+    }
+    if (videoPaths.isEmpty && imagePaths.isEmpty) return false;
+    setState(() => _imageBusy = true);
+    try {
+      var insertedAny = false;
+      if (videoPaths.isNotEmpty) {
+        await _insertVideoFiles(videoPaths);
+        insertedAny = true;
+      }
+      if (imagePaths.isNotEmpty) {
+        final store = NoteImages(fs, notebookOf(_path));
+        final images = <Map<String, String>>[];
+        for (final p in imagePaths) {
+          final file = File(p);
+          if (!await file.exists()) continue;
+          final bytes = await file.readAsBytes();
+          final relative = await store.add(bytes);
+          images.add({
+            'src': widget.host.server.assetUrl(store.resolve(relative)),
+            'vaultSrc': relative,
+            'alt': '',
+          });
+        }
+        if (images.isNotEmpty && mounted) {
+          final inserted = await _handle.read?.call(
+            'window.recordingEditor.insertImages(${jsonEncode(images)})',
+          );
+          if (inserted == 'true') {
+            _markDirty();
+            insertedAny = true;
+          }
+        }
+      }
+      if (insertedAny && mounted) {
+        await _save();
+      }
+      return insertedAny;
+    } catch (error) {
+      if (mounted) _toast('$error', localize: true);
+      return false;
+    } finally {
+      if (mounted) setState(() => _imageBusy = false);
+    }
+  }
+
   Future<void> _pasteFromClipboard() async {
     if (!_ready || _protected || _sourceMode) return;
     final chinese = mounted
         ? Localizations.localeOf(context).languageCode == 'zh'
         : true;
     try {
+      if (Platform.isWindows) {
+        final pastedMediaFiles = await _pasteFilesFromClipboard();
+        if (pastedMediaFiles || !mounted) return;
+      }
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       final text = data?.text;
       if (!mounted) return;
@@ -2026,6 +2159,139 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       );
     }
     _markDirty();
+  }
+
+  Future<void> _pickVideo() async {
+    if (_imageBusy || _protected || _sourceMode || !_handle.ready) return;
+    await _js(
+      'window.recordingEditor.captureScanSelection()',
+      focusEditor: false,
+    );
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: supportedVideoExtensions.toList(growable: false),
+      allowCompression: false,
+      allowMultiple: true,
+      withData: false,
+    );
+    if (picked == null || picked.files.isEmpty) return;
+    if (!mounted) return;
+    setState(() => _imageBusy = true);
+    try {
+      final store = NoteVideos(fs, notebookOf(_path));
+      final videos = <Map<String, String>>[];
+      for (final file in picked.files) {
+        if (file.size > maxNoteVideoBytes) {
+          throw StateError('Choose a valid video under 200 MB.');
+        }
+        final path = file.path;
+        final relative = path != null && path.isNotEmpty
+            ? await store.addFromFile(path)
+            : await store.addBytes(
+                file.bytes ??
+                    (throw StateError('Unable to read the selected video.')),
+                fileName: file.name,
+              );
+        final title = file.name.trim();
+        videos.add({
+          'src': widget.host.server.assetUrl(store.resolve(relative)),
+          'vaultSrc': relative,
+          'title': title,
+        });
+      }
+      if (!mounted) return;
+      final inserted = await _handle.read?.call(
+        'window.recordingEditor.insertVideos(${jsonEncode(videos)})',
+      );
+      if (inserted != 'true') {
+        throw StateError(
+          'Insertion failed. The original content is unchanged. Please retry.',
+        );
+      }
+      _markDirty();
+      await _save();
+    } catch (error) {
+      _toast('$error', localize: true);
+    } finally {
+      if (mounted) setState(() => _imageBusy = false);
+    }
+  }
+
+  Future<void> _insertVideoFiles(List<String> filePaths) async {
+    final store = NoteVideos(fs, notebookOf(_path));
+    final videos = <Map<String, String>>[];
+    for (final filePath in filePaths) {
+      final relative = await store.addFromFile(filePath);
+      final sep = filePath.contains('\\') ? '\\' : '/';
+      final name = filePath.split(sep).last.trim();
+      videos.add({
+        'src': widget.host.server.assetUrl(store.resolve(relative)),
+        'vaultSrc': relative,
+        'title': name,
+      });
+    }
+    if (videos.isEmpty || !mounted) return;
+    final inserted = await _handle.read?.call(
+      'window.recordingEditor.insertVideos(${jsonEncode(videos)})',
+    );
+    if (inserted != 'true') {
+      throw StateError(
+        'Insertion failed. The original content is unchanged. Please retry.',
+      );
+    }
+    _markDirty();
+  }
+
+  Future<void> _insertVideoBytes(
+    List<int> bytes, {
+    String? fileName,
+    String? mimeType,
+  }) async {
+    final store = NoteVideos(fs, notebookOf(_path));
+    final relative = await store.addBytes(
+      bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+    );
+    final url = widget.host.server.assetUrl(store.resolve(relative));
+    final inserted = await _handle.read?.call(
+      'window.recordingEditor.insertVideos(${jsonEncode([
+        {'src': url, 'vaultSrc': relative, 'title': (fileName ?? '').trim()},
+      ])})',
+    );
+    if (inserted != 'true') {
+      throw StateError(
+        'Insertion failed. The original content is unchanged. Please retry.',
+      );
+    }
+    _markDirty();
+    await _save();
+  }
+
+  Future<void> _videoAction(
+    String source,
+    int at, {
+    required String action,
+  }) async {
+    if (_imageBusy || _protected || _sourceMode) return;
+    if (action == 'delete') {
+      final removed = await _handle.read?.call(
+        'window.recordingEditor.removeVideo($at, ${jsonEncode(source)})',
+      );
+      if (removed == 'true') {
+        _markDirty();
+        await _save();
+      }
+      return;
+    }
+    if (action == 'external' && source.isNotEmpty) {
+      try {
+        final full = NoteVideos(fs, notebookOf(_path)).resolve(source);
+        await openVaultEntry(fs, full);
+      } catch (error) {
+        if (mounted) _toast('$error', localize: true);
+      }
+    }
   }
 
   Future<void> _imageActions(
@@ -2729,6 +2995,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           lines.add('---');
         case ImageBlock():
           lines.add(block.alt.isEmpty ? block.src : block.alt);
+        case VideoBlock():
+          lines.add(block.title.isEmpty ? block.src : block.title);
         case TableBlock():
           for (final row in block.rows) {
             lines.add(row.map((cell) => plainInlines(cell.inlines)).join('\t'));
@@ -4991,9 +5259,12 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         (imeVisible ||
             _resumeImeTarget == 'editor' ||
             _resumeViewportRestorePending ||
-            (phone && _editorFocused));
+            ((phone || _startedUntitled) && _editorFocused));
+    // A quick note opens straight into the body. Neither the keyboard, a
+    // restored scroll position nor autosave should consume its naming field.
+    final awaitingTitle = !_isDocx && !_protected && _title.text.trim().isEmpty;
     final hideTitle =
-        !_titleFocus.hasFocus && (typingBody || _scrolledPastTitle);
+        !awaitingTitle && !_titleFocus.hasFocus && (typingBody || _scrolledPastTitle);
 
     final scaffold = Scaffold(
         backgroundColor: paper.canvas,
@@ -5568,8 +5839,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                                         duration: const Duration(
                                           milliseconds: 160,
                                         ),
-                                        child: IgnorePointer(
-                                          ignoring: hideTitle,
+                                        // ClipRect already limits hit testing to the
+                                        // visible part. Let a tap reverse an in-flight fold.
+                                        child: ExcludeSemantics(
+                                          excluding: hideTitle,
                                           child: Padding(
                                             padding: EdgeInsets.fromLTRB(
                                               wideSheet ? 38 : 18,
@@ -5589,6 +5862,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                                                       child: TextField(
                                                         controller: _title,
                                                         focusNode: _titleFocus,
+                                                        onChanged: (value) {
+                                                          widget.host.session.title = value;
+                                                          _markDirty();
+                                                        },
                                                         textInputAction:
                                                             TextInputAction
                                                                 .next,
@@ -6356,6 +6633,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                         _tool(zh ? '小脑图' : 'Mini map',
                             () => _js('window.recordingEditor.miniMap()', focusEditor: false)),
                       _tool("Image", _pickImage),
+                      if (!_isDocx) _tool(zh ? '视频' : 'Video', _pickVideo),
                       _tool(AppText.link, _link),
                     ],
                   ),
@@ -6396,6 +6674,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       AppText.table => Icons.table_chart_outlined,
       '小脑图' || 'Mini map' => Icons.account_tree_outlined,
       "Image" => Icons.image_outlined,
+      '视频' || 'Video' => Icons.video_library_outlined,
       AppText.link => Icons.link_rounded,
       AppText.textColor => Icons.format_color_text_rounded,
       AppText.highlight => Icons.border_color_rounded,

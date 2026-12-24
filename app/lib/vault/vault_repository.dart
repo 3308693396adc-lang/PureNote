@@ -17,6 +17,7 @@ import 'appearance_store.dart';
 import '../util/hash.dart';
 import '../util/ids.dart';
 import 'vault_fs.dart';
+import 'note_videos.dart';
 import '../l10n/app_text.dart';
 
 enum EntryKind { markdown, text, docx, pdf, image, other }
@@ -89,6 +90,7 @@ class NoteSnapshot {
   const NoteSnapshot({
     required this.relativePath,
     required this.title,
+    this.generatedTitle = false,
     required this.markdown,
     required this.html,
     required this.hash,
@@ -101,6 +103,10 @@ class NoteSnapshot {
 
   final String relativePath;
   final String title;
+  // The library can display a unique filename while the editor still has
+  // an empty title. Explicitly naming a note "Untitled" is valid.
+  final bool generatedTitle;
+  String get editableTitle => generatedTitle ? '' : title;
   final String markdown;
   final String html;
   final String hash;
@@ -1009,6 +1015,7 @@ class VaultRepository {
     return NoteSnapshot(
       relativePath: nextPath,
       title: title.trim().isEmpty ? _fileTitle(nextPath) : snap.title,
+      generatedTitle: snap.generatedTitle,
       markdown: snap.markdown,
       html: snap.html,
       hash: snap.hash,
@@ -1740,13 +1747,14 @@ class VaultRepository {
           parsedCreated ?? safeModified,
           safeModified,
         );
-        final imageMatch = RegExp(
+        for (final imageMatch in RegExp(
           r'!\[[^\]]*\]\((assets/[^)\s]+)\)',
-        ).firstMatch(summary.body);
-        if (imageMatch != null) {
+        ).allMatches(summary.body)) {
           final rawSrc = imageMatch.group(1)!;
           final decodedSrc = Uri.decodeFull(rawSrc);
+          if (isVideoAssetPath(decodedSrc)) continue;
           coverImage = libraryJoin(notebook, decodedSrc);
+          break;
         }
         preview = stripMarkdownForPreview(summary.body);
         if (preview.length > 240) {
@@ -2031,6 +2039,7 @@ _prepareSavedNote({
   final snapshot = NoteSnapshot(
     relativePath: relativePath,
     title: trimmedTitle.isEmpty ? _fileTitle(relativePath) : trimmedTitle,
+    generatedTitle: trimmedTitle.isEmpty,
     markdown: markdown,
     html: renderedHtml,
     hash: sha256Text(source),
@@ -2058,6 +2067,16 @@ NoteSnapshot _noteSnapshot(String relative, String raw) {
   return NoteSnapshot(
     relativePath: relative,
     title: title.isEmpty ? fileTitle : title,
+    generatedTitle:
+        title.isEmpty &&
+        parsed.fields.containsKey('title') &&
+        (parsed.fields['id']?.isNotEmpty ?? false) &&
+        (fileTitle == AppText.untitled ||
+            (fileTitle.startsWith('${AppText.untitled}-') &&
+                int.tryParse(
+                      fileTitle.substring(AppText.untitled.length + 1),
+                    ) !=
+                    null)),
     markdown: parsed.rawBody,
     html: html,
     hash: sha256Text(raw),

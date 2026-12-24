@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../util/ids.dart';
+import '../vault/directory_vault_fs.dart';
 import '../vault/vault_fs.dart';
 
 class VaultServer {
@@ -82,10 +83,7 @@ class VaultServer {
         return;
       }
       final relative = Uri.decodeFull(path.substring(prefix.length));
-      final bytes = await fs.readBytes(relative);
-      response.headers.contentType = _type(relative);
-      response.add(bytes);
-      await response.close();
+      await _serveVaultFile(request, response, relative);
     } catch (_) {
       // Never rethrow if headers were already sent or the WebView closed the
       // loopback socket mid-transfer (e.g. while backgrounding on Android).
@@ -111,6 +109,123 @@ class VaultServer {
     await response.close();
   }
 
+  Future<void> _serveVaultFile(
+    HttpRequest request,
+    HttpResponse response,
+    String relative,
+  ) async {
+    final contentType = _type(relative);
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    final isHead = request.method.toUpperCase() == 'HEAD';
+
+    final localFs = fs;
+    if (localFs is DirectoryVaultFs) {
+      final file = File(localFs.resolve(relative));
+      if (!await file.exists()) {
+        response.statusCode = HttpStatus.notFound;
+        await response.close();
+        return;
+      }
+      final total = await file.length();
+      response.headers
+        ..contentType = contentType
+        ..set(HttpHeaders.acceptRangesHeader, 'bytes');
+      if (rangeHeader != null && total > 0) {
+        final range = _parseByteRange(rangeHeader, total);
+        if (range == null) {
+          response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+          await response.close();
+          return;
+        }
+        final length = range.$2 - range.$1 + 1;
+        response.statusCode = HttpStatus.partialContent;
+        response.headers
+          ..contentLength = length
+          ..set(
+            HttpHeaders.contentRangeHeader,
+            'bytes ${range.$1}-${range.$2}/$total',
+          );
+        if (!isHead) {
+          await response.addStream(file.openRead(range.$1, range.$2 + 1));
+        }
+        await response.close();
+        return;
+      }
+      response.headers.contentLength = total;
+      if (!isHead) {
+        await response.addStream(file.openRead());
+      }
+      await response.close();
+      return;
+    }
+
+    final bytes = await fs.readBytes(relative);
+    final total = bytes.length;
+    response.headers
+      ..contentType = contentType
+      ..set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (rangeHeader != null && total > 0) {
+      final range = _parseByteRange(rangeHeader, total);
+      if (range == null) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+        await response.close();
+        return;
+      }
+      final slice = bytes.sublist(range.$1, range.$2 + 1);
+      response.statusCode = HttpStatus.partialContent;
+      response.headers
+        ..contentLength = slice.length
+        ..set(
+          HttpHeaders.contentRangeHeader,
+          'bytes ${range.$1}-${range.$2}/$total',
+        );
+      if (!isHead) {
+        response.add(slice);
+      }
+      await response.close();
+      return;
+    }
+    response.headers.contentLength = total;
+    if (!isHead) {
+      response.add(bytes);
+    }
+    await response.close();
+  }
+
+  static (int, int)? _parseByteRange(String header, int total) {
+    final trimmed = header.trim();
+    if (!trimmed.toLowerCase().startsWith('bytes=')) return null;
+    final firstRange = trimmed.substring(6).split(',').first.trim();
+    final dash = firstRange.indexOf('-');
+    if (dash < 0) return null;
+    final startText = firstRange.substring(0, dash).trim();
+    final endText = firstRange.substring(dash + 1).trim();
+    int start;
+    int end;
+    if (startText.isEmpty) {
+      final suffix = int.tryParse(endText);
+      if (suffix == null || suffix <= 0) return null;
+      start = suffix >= total ? 0 : total - suffix;
+      end = total - 1;
+    } else {
+      final parsedStart = int.tryParse(startText);
+      if (parsedStart == null || parsedStart < 0 || parsedStart >= total) {
+        return null;
+      }
+      start = parsedStart;
+      if (endText.isEmpty) {
+        end = total - 1;
+      } else {
+        final parsedEnd = int.tryParse(endText);
+        if (parsedEnd == null || parsedEnd < start) return null;
+        end = parsedEnd >= total ? total - 1 : parsedEnd;
+      }
+    }
+    return (start, end);
+  }
+
   ContentType _type(String relative) {
     final ext = relative.split('.').last.toLowerCase();
     return switch (ext) {
@@ -120,6 +235,12 @@ class VaultServer {
       'webp' => ContentType('image', 'webp'),
       'bmp' => ContentType('image', 'bmp'),
       'pdf' => ContentType('application', 'pdf'),
+      'mp4' || 'm4v' => ContentType('video', 'mp4'),
+      'webm' => ContentType('video', 'webm'),
+      'mov' => ContentType('video', 'quicktime'),
+      'mkv' => ContentType('video', 'x-matroska'),
+      'avi' => ContentType('video', 'x-msvideo'),
+      'ogv' => ContentType('video', 'ogg'),
       _ => ContentType.binary,
     };
   }

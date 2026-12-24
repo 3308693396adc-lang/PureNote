@@ -57,7 +57,8 @@ function ensureContextMenu() {
     const closeIfOutside = (event) => {
       if (!activeMenuHandler) return
       const el = document.getElementById(CONTEXT_MENU_ID)
-      if (el && el.contains(event.target)) return
+      const target = event?.target
+      if (el && target && typeof target.nodeType === 'number' && el.contains(target)) return
       hideContextMenu()
     }
     document.addEventListener('pointerdown', closeIfOutside, true)
@@ -75,6 +76,11 @@ function ensureContextMenu() {
     window.addEventListener('resize', () => {
       if (activeMenuHandler) hideContextMenu()
     }, { passive: true })
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', () => {
+        if (activeMenuHandler) hideContextMenu()
+      }, { passive: true })
+    }
     window.addEventListener('blur', () => {
       if (activeMenuHandler) hideContextMenu()
     })

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -10,6 +12,7 @@ import '../theme/glass_surface.dart';
 import '../vault/vault_repository.dart';
 import 'book_navigation.dart';
 import 'desktop_book_cover.dart';
+import 'desktop_library.dart';
 import 'desktop_motion.dart';
 import 'desktop_window_controls.dart';
 import 'pure_focus_sheet.dart';
@@ -24,12 +27,7 @@ typedef DesktopDropWrapper = Widget Function({
   bool promptBookForRootNote,
 });
 
-/// PureCloud-aligned desktop workspace shell:
-/// - Transparent sidebar directly over the 3-layer aurora backdrop with no app
-///   icon, clean wordmark, circular water-drop collapse pill, elastic width
-///   transitions, full-pill elevated active nav states, and spring-expanding
-///   book directory branches.
-/// - Floating `26px` water-drop crystal stage with rounded pill command bar.
+/// Desktop library with a collapsible book directory and a persistent stage.
 class DesktopWorkspace extends StatefulWidget {
   const DesktopWorkspace({
     super.key,
@@ -41,6 +39,7 @@ class DesktopWorkspace extends StatefulWidget {
     required this.child,
     this.host,
     this.onFocus,
+    this.onNewQuickNote,
   });
 
   final LibraryController library;
@@ -51,6 +50,7 @@ class DesktopWorkspace extends StatefulWidget {
   final Widget child;
   final AppHost? host;
   final VoidCallback? onFocus;
+  final VoidCallback? onNewQuickNote;
 
   static bool supported(BuildContext context, double width) =>
       width >= 480 &&
@@ -67,16 +67,28 @@ class DesktopWorkspace extends StatefulWidget {
 
 class _DesktopWorkspaceState extends State<DesktopWorkspace>
     with SingleTickerProviderStateMixin {
+  static const _railWidth = 68.0;
+  static const _minSidebarWidth = 180.0;
+  static const _maxSidebarWidth = 380.0;
+  static const _minStageWidth = 420.0;
   bool? _collapsed;
-  bool _sidebarTransitioning = false;
-  double? _frozenStageWidth;
-  double _animFromSidebarWidth = 220.0;
-  double _animToSidebarWidth = 220.0;
-  double? _lastLayoutWidth;
-  late final AnimationController _sidebarController;
-  late final Animation<double> _sidebarCurve;
+  bool _settledRail = false;
+  double? _customExpandedWidth;
+  bool _resizerHovered = false;
+  bool _resizing = false;
+  final _shelfSnapshot = SnapshotController();
+  Size? _lastLayoutSize;
+  late final AnimationController _reveal = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: DesktopMotion.sidebarDuration,
+  );
+  late final Animation<double> _labels = _reveal.drive(
+    CurveTween(curve: const Interval(.34, .94, curve: Curves.easeInOut)),
+  );
   final _expanded = <String>{};
   String? _lastBook;
+  String? _openingBook;
 
   LibraryController get library => widget.library;
   bool get zh => Localizations.localeOf(context).languageCode == 'zh';
@@ -84,76 +96,52 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   @override
   void initState() {
     super.initState();
-    _sidebarController = AnimationController(
-      vsync: this,
-      duration: DesktopMotion.sidebarDuration,
-      value: 1.0,
-    );
-    _sidebarCurve = CurvedAnimation(
-      parent: _sidebarController,
-      curve: DesktopMotion.springSidebar,
-    );
-    _sidebarController.addStatusListener(_handleSidebarStatus);
+    _customExpandedWidth = widget.host?.settings.desktopSidebarWidth;
     _followBook();
-  }
-
-  void _handleSidebarStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _sidebarTransitioning && mounted) {
-      setState(() {
-        _sidebarTransitioning = false;
-        _frozenStageWidth = null;
-      });
-    }
   }
 
   @override
   void dispose() {
-    _sidebarController.removeStatusListener(_handleSidebarStatus);
-    _sidebarController.dispose();
+    _shelfSnapshot.dispose();
+    _reveal.dispose();
     super.dispose();
   }
 
-  void _toggleSidebar({
-    required bool currentRail,
-    required double currentSidebarWidth,
-    required double nextSidebarWidth,
-    required double currentStageWidth,
-  }) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    if (reduceMotion) {
-      setState(() {
-        _collapsed = !currentRail;
-        _sidebarTransitioning = false;
-        _frozenStageWidth = null;
-      });
+  void _toggleSidebar() {
+    final collapse = !(_collapsed ?? _settledRail);
+    _collapsed = collapse;
+    final target = collapse ? 0.0 : 1.0;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _shelfSnapshot.allowSnapshotting = false;
+      _reveal.value = target;
+      setState(() => _settledRail = collapse);
       return;
     }
-    final liveFrom = _sidebarTransitioning
-        ? lerpDouble(
-            _animFromSidebarWidth,
-            _animToSidebarWidth,
-            _sidebarCurve.value,
-          )!
-        : currentSidebarWidth;
-    setState(() {
-      // Freeze stage content at the PRE-CLICK width so Frame 0 and every
-      // flight frame perform ZERO HomePage / card-grid relayout or texture
-      // re-rasterization. Content settles cleanly once the glide lands.
-      _frozenStageWidth ??= currentStageWidth;
-      _animFromSidebarWidth = liveFrom;
-      _animToSidebarWidth = nextSidebarWidth;
-      _collapsed = !currentRail;
-      _sidebarTransitioning = true;
+    // animateTo starts at the live position and cancels the previous future.
+    // The shelf keeps its last committed constraints until the final tick.
+    _shelfSnapshot.allowSnapshotting = true;
+    _reveal.animateTo(target, curve: DesktopMotion.springSidebar).then((_) {
+      if (!mounted || _collapsed != collapse) return;
+      _shelfSnapshot.allowSnapshotting = false;
+      if (_settledRail != collapse) {
+        setState(() => _settledRail = collapse);
+      }
     });
-    _sidebarController.forward(from: 0.0);
   }
 
   @override
   void didUpdateWidget(DesktopWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.child != widget.child) {
+      _shelfSnapshot.allowSnapshotting = false;
+    }
+    if (oldWidget.host != widget.host) {
+      _customExpandedWidth = widget.host?.settings.desktopSidebarWidth;
+    }
     if (oldWidget.library != library) {
       _expanded.clear();
       _lastBook = null;
+      _openingBook = null;
     }
     _followBook();
   }
@@ -161,9 +149,24 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   void _followBook() {
     if (_lastBook == library.notebook) return;
     _lastBook = library.notebook;
+    // A directory click already opened the path. Don't undo any chevron
+    // clicks made while the vault was loading it.
+    if (_lastBook == _openingBook) return;
     _expanded.addAll(
       bookAncestors(_lastBook ?? '').where((path) => path.isNotEmpty),
     );
+  }
+
+  Future<void> _openFromDirectory(String path) async {
+    _openingBook = path;
+    try {
+      await library.openBook(path);
+    } finally {
+      if (mounted && _openingBook == path) {
+        _followBook();
+        _openingBook = null;
+      }
+    }
   }
 
   Future<void> _openTrash() async {
@@ -171,6 +174,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
       MaterialPageRoute<void>(builder: (_) => TrashPage(library: library)),
     );
     if (mounted) await library.refresh();
+  }
+
+  void _persistSidebarWidth(double? width) {
+    final settings = widget.host?.settings;
+    if (settings == null) return;
+    settings.desktopSidebarWidth = width;
+    unawaited(settings.save().catchError((Object _) {}));
   }
 
   @override
@@ -181,53 +191,49 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     const stageRadiusValue = 26.0;
     final stageRadius = BorderRadius.circular(stageRadiusValue);
     final stageBorderColor = dark
-        ? Colors.white.withValues(alpha: 0.08)
-        : tokens.borderRgb.withValues(alpha: 0.14);
+        ? tokens.refractRgb.withValues(alpha: 0.14)
+        : tokens.refractRgb.withValues(alpha: 0.34);
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        if (_lastLayoutWidth != null && (_lastLayoutWidth! - width).abs() > 0.5) {
-          if (_sidebarTransitioning) {
-            _sidebarController.value = 1.0;
-            _sidebarTransitioning = false;
-            _frozenStageWidth = null;
-          }
-        }
-        _lastLayoutWidth = width;
         final forcedRail = width < 840;
-        final rail = forcedRail || (_collapsed ?? width < 960);
-        final expandedWidth = (width * .178).clamp(206.0, 250.0);
-        final targetSidebarWidth = rail ? 68.0 : expandedWidth;
-        final settledStageWidth =
-            (width - targetSidebarWidth - 10).clamp(120.0, double.infinity);
-
-        // During flight, keep the expanded sidebar's cached GPU layer mounted
-        // and glide it cleanly via Transform.translate rather than snapping
-        // text away on Frame 0 and exposing a 160px empty gap.
-        final renderRailContent = !_sidebarTransitioning && rail;
-        final sidebarContentWidth = renderRailContent ? 68.0 : expandedWidth;
-        final lockedStageWidth = _sidebarTransitioning
-            ? (_frozenStageWidth ?? settledStageWidth)
-            : null;
-        final toolbarStageWidth = lockedStageWidth ?? settledStageWidth;
-
-        // Pre-build stable RepaintBoundary subtrees OUTSIDE AnimatedBuilder so
-        // every flight frame performs zero widget rebuilds inside the sidebar
-        // or main library stage.
-        final cachedSidebar = RepaintBoundary(
-          child: _sidebar(
-            paper,
-            rail: renderRailContent,
-            effectiveRail: rail,
-            forced: forcedRail,
-            expandedWidth: expandedWidth,
-            currentStageWidth: settledStageWidth,
-            interactive: true,
+        if (_lastLayoutSize != constraints.biggest ||
+            (MediaQuery.disableAnimationsOf(context) && _reveal.isAnimating)) {
+          _lastLayoutSize = constraints.biggest;
+          _shelfSnapshot.allowSnapshotting = false;
+          _settledRail = forcedRail || (_collapsed ?? width < 960);
+          // Setting the value cancels a running ticker without firing a
+          // setState from a completion listener inside LayoutBuilder.
+          _reveal.value = _settledRail ? 0 : 1;
+        }
+        final defaultExpanded = (width * .178).clamp(206.0, 250.0);
+        final maxAllowedExpanded = math
+            .min(_maxSidebarWidth, math.max(_minSidebarWidth, width - _minStageWidth))
+            .toDouble();
+        final expandedWidth = (_customExpandedWidth ?? defaultExpanded).clamp(
+          _minSidebarWidth,
+          maxAllowedExpanded,
+        );
+        final canResizeSidebar =
+            !forcedRail && !_settledRail && !_reveal.isAnimating;
+        final stageWidth =
+            width - (_settledRail ? _railWidth : expandedWidth) - 10;
+        final shelf = Listener(
+          onPointerDown: (_) => _shelfSnapshot.allowSnapshotting = false,
+          onPointerSignal: (_) => _shelfSnapshot.allowSnapshotting = false,
+          child: SnapshotWidget(
+            mode: SnapshotMode.permissive,
+            controller: _shelfSnapshot,
+            child: RepaintBoundary(child: widget.child),
           ),
         );
-        final cachedToolbar = _toolbar(paper, stageWidth: toolbarStageWidth);
-        final cachedStageContent = RepaintBoundary(child: widget.child);
+        final sidebar = _sidebar(
+          paper,
+          rail: _settledRail,
+          forced: forcedRail,
+          expandedWidth: expandedWidth,
+        );
 
         final stageDecoration = BoxDecoration(
           borderRadius: stageRadius,
@@ -235,23 +241,27 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              tokens.surfacePanelTopSolid.withValues(
-                alpha: dark ? 0.84 : 0.72,
-              ),
+              tokens.surfacePanelTopSolid.withValues(alpha: dark ? 0.82 : 0.66),
               tokens.surfacePanelBottomSolid.withValues(
-                alpha: dark ? 0.78 : 0.58,
+                alpha: dark ? 0.76 : 0.54,
               ),
             ],
           ),
-          border: Border.all(
-            color: stageBorderColor,
-            width: 0.85,
-          ),
-          // Constant ultra-light shadow avoids any end-of-flight shadow pop.
+          border: Border.all(color: stageBorderColor, width: 0.85),
+          // PureCloud `.cg-floating-stage` constant diffused elevation without pop.
           boxShadow: [
             BoxShadow(
-              color: (dark ? Colors.black : tokens.shadowRgb)
-                  .withValues(alpha: dark ? 0.18 : 0.05),
+              color: (dark ? Colors.black : tokens.shadowRgb).withValues(
+                alpha: dark ? 0.42 : 0.14,
+              ),
+              blurRadius: 24,
+              spreadRadius: -4,
+              offset: const Offset(0, 10),
+            ),
+            BoxShadow(
+              color: (dark ? Colors.black : tokens.shadowRgb).withValues(
+                alpha: dark ? 0.22 : 0.07,
+              ),
               blurRadius: 8,
               spreadRadius: -2,
               offset: const Offset(0, 3),
@@ -259,74 +269,162 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           ],
         );
 
-        Widget buildShell(double liveSidebarWidth, double progress) {
-          final slideDx = _sidebarTransitioning
-              ? (rail ? -progress * 14.0 : -(1.0 - progress) * 14.0)
-              : 0.0;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              AnimatedContainer(
-                key: const ValueKey('desktop-sidebar'),
-                duration: Duration.zero,
-                width: liveSidebarWidth,
-                child: ClipRect(
-                  child: OverflowBox(
-                    alignment: Alignment.topLeft,
-                    minWidth: sidebarContentWidth,
-                    maxWidth: sidebarContentWidth,
-                    child: Transform.translate(
-                      offset: Offset(slideDx, 0),
-                      child: cachedSidebar,
+        // Keep this ancestry identical at rest, in motion and on reversal.
+        // Only the sidebar's outer constraints follow the animation.
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AnimatedContainer(
+                  key: const ValueKey('desktop-sidebar'),
+                  duration: Duration.zero,
+                  child: AnimatedBuilder(
+                    animation: _reveal,
+                    builder: (context, child) => SizedBox(
+                      width: lerpDouble(_railWidth, expandedWidth, _reveal.value),
+                      child: child,
+                    ),
+                    child: sidebar,
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
+                    child: DecoratedBox(
+                      decoration: stageDecoration,
+                      child: ClipRRect(
+                        borderRadius: stageRadius,
+                        child: Stack(
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _toolbar(paper, stageWidth: stageWidth),
+                                Expanded(
+                                  // Keep both edges (including the actions) visible while the
+                                  // live list is locked to its last committed layout.
+                                  child: LayoutBuilder(
+                                    builder: (_, box) => FittedBox(
+                                      fit: BoxFit.fill,
+                                      alignment: Alignment.topLeft,
+                                      child: SizedBox(
+                                        width: stageWidth,
+                                        height: box.maxHeight,
+                                        child: shelf,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            // PureCloud `.cg-floating-stage` top specular glint.
+                            Positioned(
+                              top: 0,
+                              left: 24,
+                              right: 24,
+                              height: 1.3,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        Colors.white.withValues(alpha: 0.0),
+                                        Colors.white.withValues(
+                                          alpha: dark ? 0.15 : 0.78,
+                                        ),
+                                        Colors.white.withValues(alpha: 0.0),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
-                  child: DecoratedBox(
-                    decoration: stageDecoration,
-                    child: ClipRRect(
-                      borderRadius: stageRadius,
-                      child: Column(
-                        children: [
-                          cachedToolbar,
-                          Expanded(
-                            child: ClipRect(
-                              child: OverflowBox(
-                                alignment: Alignment.topLeft,
-                                minWidth: lockedStageWidth,
-                                maxWidth: lockedStageWidth,
-                                child: cachedStageContent,
-                              ),
+              ],
+            ),
+            if (canResizeSidebar)
+              Positioned(
+                left: expandedWidth - 6,
+                top: 14,
+                bottom: 14,
+                width: 12,
+                child: Tooltip(
+                  message: zh ? '拖动调整侧栏宽度（双击恢复默认）' : 'Drag to resize sidebar (double-click to reset)',
+                  waitDuration: const Duration(milliseconds: 650),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.resizeColumn,
+                    onEnter: (_) {
+                      if (!_resizerHovered) {
+                        setState(() => _resizerHovered = true);
+                      }
+                    },
+                    onExit: (_) {
+                      if (_resizerHovered) {
+                        setState(() => _resizerHovered = false);
+                      }
+                    },
+                    child: GestureDetector(
+                      key: const ValueKey('desktop-sidebar-resizer'),
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragStart: (_) {
+                        _shelfSnapshot.allowSnapshotting = false;
+                        setState(() {
+                          _resizing = true;
+                          _customExpandedWidth = expandedWidth;
+                        });
+                      },
+                      onHorizontalDragUpdate: (details) {
+                        final next =
+                            ((_customExpandedWidth ?? expandedWidth) +
+                                    details.delta.dx)
+                                .clamp(_minSidebarWidth, maxAllowedExpanded);
+                        if (next != _customExpandedWidth) {
+                          setState(() => _customExpandedWidth = next);
+                        }
+                      },
+                      onHorizontalDragEnd: (_) {
+                        setState(() => _resizing = false);
+                        _persistSidebarWidth(_customExpandedWidth);
+                      },
+                      onHorizontalDragCancel: () {
+                        setState(() => _resizing = false);
+                        _persistSidebarWidth(_customExpandedWidth);
+                      },
+                      onDoubleTap: () {
+                        _shelfSnapshot.allowSnapshotting = false;
+                        setState(() => _customExpandedWidth = null);
+                        _persistSidebarWidth(null);
+                      },
+                      child: Center(
+                        child: AnimatedContainer(
+                          duration: DesktopMotion.hoverDuration,
+                          curve: DesktopMotion.smooth,
+                          width: _resizing ? 3.5 : (_resizerHovered ? 2.5 : 0),
+                          height: _resizing ? 64 : (_resizerHovered ? 44 : 28),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(99),
+                            color: tokens.accent.withValues(
+                              alpha: _resizing
+                                  ? (dark ? 0.72 : 0.56)
+                                  : (_resizerHovered
+                                        ? (dark ? 0.44 : 0.34)
+                                        : 0.0),
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ],
-          );
-        }
-
-        if (!_sidebarTransitioning) {
-          return buildShell(targetSidebarWidth, 1.0);
-        }
-
-        return AnimatedBuilder(
-          animation: _sidebarCurve,
-          builder: (context, _) {
-            final t = _sidebarCurve.value;
-            final liveWidth = lerpDouble(
-              _animFromSidebarWidth,
-              _animToSidebarWidth,
-              t,
-            )!;
-            return buildShell(liveWidth, t);
-          },
+          ],
         );
       },
     );
@@ -335,44 +433,27 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   Widget _sidebar(
     PaperPalette paper, {
     required bool rail,
-    required bool effectiveRail,
     required bool forced,
     required double expandedWidth,
-    required double currentStageWidth,
-    bool interactive = true,
   }) {
     final tokens = paper.tokens;
     final active = library.query.isEmpty && library.notebook == null
         ? library.section
         : null;
     final collapse = DesktopPillButton(
-      key: interactive ? const ValueKey('desktop-toggle-sidebar') : null,
+      key: const ValueKey('desktop-toggle-sidebar'),
       size: 32,
-      tooltip: effectiveRail
+      tooltip: rail
           ? (zh ? '展开侧栏' : 'Expand sidebar')
           : (zh ? '收起侧栏' : 'Collapse sidebar'),
-      onPressed: () {
-        final curW = effectiveRail ? 68.0 : expandedWidth;
-        final nextW = effectiveRail ? expandedWidth : 68.0;
-        _toggleSidebar(
-          currentRail: effectiveRail,
-          currentSidebarWidth: curW,
-          nextSidebarWidth: nextW,
-          currentStageWidth: currentStageWidth,
-        );
-      },
-      iconWidget: DesktopSidebarToggleGlyph(
-        collapsed: effectiveRail,
-        size: 15.5,
-      ),
+      onPressed: _toggleSidebar,
+      iconWidget: DesktopSidebarToggleGlyph(collapsed: rail, size: 15.5),
     );
 
     Widget section(String id, String label, PureSidebarIconKind iconKind) {
       final selected = active == id;
       final button = _NavigationItem(
-        key: interactive
-            ? ValueKey('home-tab-${id == 'all' ? 'books' : id}')
-            : null,
+        key: ValueKey('home-tab-${id == 'all' ? 'books' : id}'),
         label: label,
         icon: PureSidebarIcon(
           iconKind,
@@ -385,10 +466,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
         ),
         selected: selected,
         rail: rail,
+        labelOpacity: _labels,
+        trailing: selected && library.items.isNotEmpty && !rail
+            ? LibraryCountBadge(library.items.length, selected: true)
+            : null,
         paintSelection: false,
         onTap: () => library.setSection(id),
       );
-      if (!interactive || (id != 'all' && id != 'quick')) return button;
+      if (id != 'all' && id != 'quick') return button;
       return widget.wrapDrop(
         targetPath: '',
         dropKey: ValueKey(
@@ -400,58 +485,72 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     }
 
     const sectionIds = ['all', 'recent', 'quick', 'starred'];
-    final activeSectionIndex =
-        active == null ? null : sectionIds.indexOf(active);
+    final activeSectionIndex = active == null
+        ? null
+        : sectionIds.indexOf(active);
 
+    final directory = _directory();
+    const inset = 14.0;
+    final panelWidth = expandedWidth - inset * 2;
+    final sections = _WorkspaceSectionGroup(
+      activeIndex: activeSectionIndex != null && activeSectionIndex >= 0
+          ? activeSectionIndex
+          : null,
+      children: [
+        section('all', zh ? '书本' : 'Books', PureSidebarIconKind.books),
+        section('recent', zh ? '最近' : 'Recent', PureSidebarIconKind.recent),
+        section(
+          'quick',
+          zh ? '速记' : 'Quick Notes',
+          PureSidebarIconKind.quickNotes,
+        ),
+        section(
+          'starred',
+          zh ? '收藏' : 'Favorites',
+          PureSidebarIconKind.starred,
+        ),
+      ],
+    );
     return Padding(
-      padding: EdgeInsets.fromLTRB(rail ? 10 : 14, 10, rail ? 10 : 14, 14),
+      padding: const EdgeInsets.fromLTRB(inset, 10, inset, 14),
       child: Column(
         children: [
           SizedBox(
-            height: 54,
-            child: DesktopTitleBarDragRegion(
-              child: rail
-                  ? Center(
-                      child: forced
-                          ? GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: library.showAll,
-                              child: Text(
-                                'PN',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 15,
-                                  letterSpacing: -0.6,
-                                  color: paper.ink,
-                                ),
-                              ),
-                            )
-                          : collapse,
-                    )
-                  : Row(
-                      children: [
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: SpringPressScale(
-                            pressedScale: 0.975,
+            height: 62,
+            // The window's double-click recognizer must only see empty
+            // title-bar space. As a parent it delayed each tap by ~300 ms.
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                const DesktopTitleBarDragRegion(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: forced
+                              ? Alignment.center
+                              : Alignment.centerLeft,
+                          child: FadeTransition(
+                            opacity: forced
+                                ? kAlwaysCompleteAnimation
+                                : _labels,
                             child: MouseRegion(
                               cursor: SystemMouseCursors.click,
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTap: library.showAll,
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      'PureNote',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16.5,
-                                        letterSpacing: -0.45,
-                                        color: paper.ink,
-                                      ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    forced ? 'PN' : 'PureNote',
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: forced ? 14 : 16,
+                                      letterSpacing: -.45,
+                                      color: paper.ink,
                                     ),
                                   ),
                                 ),
@@ -459,64 +558,77 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        collapse,
-                      ],
-                    ),
-            ),
-          ),
-          Expanded(
-            child: CustomScrollView(
-              primary: false,
-              slivers: [
-                SliverList.list(
-                  children: [
-                    if (!rail) _heading(zh ? '工作区' : 'Workspace'),
-                    _WorkspaceSectionGroup(
-                      activeIndex: activeSectionIndex != null &&
-                              activeSectionIndex >= 0
-                          ? activeSectionIndex
-                          : null,
-                      children: [
-                        section(
-                          'all',
-                          zh ? '书本' : 'Books',
-                          PureSidebarIconKind.books,
-                        ),
-                        section(
-                          'recent',
-                          zh ? '最近' : 'Recent',
-                          PureSidebarIconKind.recent,
-                        ),
-                        section(
-                          'quick',
-                          zh ? '速记' : 'Quick Notes',
-                          PureSidebarIconKind.quickNotes,
-                        ),
-                        section(
-                          'starred',
-                          zh ? '收藏' : 'Favorites',
-                          PureSidebarIconKind.starred,
-                        ),
-                      ],
-                    ),
-                  ],
+                      ),
+                      if (!forced) collapse,
+                    ],
+                  ),
                 ),
-                if (!rail) ..._directory(interactive: interactive),
               ],
             ),
           ),
-          Divider(
-            height: 18,
-            indent: 8,
-            endIndent: 8,
-            color: tokens.border,
+          Expanded(
+            child: ClipRect(
+              child: OverflowBox(
+                alignment: Alignment.topLeft,
+                minWidth: panelWidth,
+                maxWidth: panelWidth,
+                child: CustomScrollView(
+                  primary: false,
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: SizeTransition(
+                        sizeFactor: _reveal,
+                        alignment: Alignment.topLeft,
+                        child: FadeTransition(
+                          opacity: _labels,
+                          child: _heading(zh ? '工作区' : 'Workspace'),
+                        ),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: AnimatedBuilder(
+                          animation: _reveal,
+                          builder: (context, child) => SizedBox(
+                            width: lerpDouble(
+                              _railWidth - inset * 2,
+                              panelWidth,
+                              _reveal.value,
+                            ),
+                            child: child,
+                          ),
+                          child: sections,
+                        ),
+                      ),
+                    ),
+                    if (directory.isNotEmpty && !forced)
+                      AnimatedBuilder(
+                        animation: _reveal,
+                        builder: (context, child) => SliverOffstage(
+                          offstage: _reveal.value == 0,
+                          sliver: SliverIgnorePointer(
+                            ignoring: _reveal.value < .95,
+                            sliver: child,
+                          ),
+                        ),
+                        child: SliverFadeTransition(
+                          opacity: _labels,
+                          sliver: SliverMainAxisGroup(slivers: directory),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
+          Divider(height: 18, indent: 8, endIndent: 8, color: tokens.border),
           if (widget.onFocus != null)
             _NavigationItem(
-              key: interactive ? const ValueKey('desktop-focus') : null,
+              key: const ValueKey('desktop-focus'),
               label: zh ? '专注' : 'Focus',
               rail: rail,
+              labelOpacity: _labels,
               icon: PureSidebarIcon(
                 PureSidebarIconKind.focus,
                 size: 18.0,
@@ -529,9 +641,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
               onTap: widget.onFocus!,
             ),
           _NavigationItem(
-            key: interactive ? const ValueKey('desktop-trash') : null,
+            key: const ValueKey('desktop-trash'),
             label: zh ? '回收站' : 'Trash',
             rail: rail,
+            labelOpacity: _labels,
             icon: PureSidebarIcon(
               PureSidebarIconKind.trash,
               size: 18.0,
@@ -541,9 +654,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
             onTap: _openTrash,
           ),
           _NavigationItem(
-            key: interactive ? const ValueKey('top-settings-btn') : null,
+            key: const ValueKey('top-settings-btn'),
             label: zh ? '设置' : 'Settings',
             rail: rail,
+            labelOpacity: _labels,
             icon: PureSidebarIcon(
               PureSidebarIconKind.settings,
               size: 18.0,
@@ -558,19 +672,19 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   }
 
   Widget _heading(String label) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 12, 8, 6),
+    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
     child: Text(
       label,
       style: TextStyle(
-        fontSize: 11.2,
+        fontSize: 11,
         fontWeight: FontWeight.w600,
         letterSpacing: 0.25,
-        color: PaperPalette.of(context).inkSubtle,
+        color: PaperPalette.of(context).inkMuted,
       ),
     ),
   );
 
-  List<Widget> _directory({bool interactive = true}) {
+  List<Widget> _directory() {
     final books = library.allBooks;
     if (books.isEmpty ||
         (library.notebook == null &&
@@ -599,73 +713,79 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     }
 
     Widget buildBranch(NotebookInfo book, int depth) {
-      final open = _expanded.contains(book.name);
-      final children = orderedChildren(book.name);
-      final hasChildren = children.isNotEmpty;
+      final path = book.name;
+      final hasChildren = byParent.containsKey(path);
+      final tint = desktopBookColor(book);
+      final bookAccent = Color.lerp(tint, PaperPalette.of(context).ink, .18)!;
+      return StatefulBuilder(
+        key: ValueKey('directory-branch-$path'),
+        builder: (context, updateBranch) {
+          final open = _expanded.contains(path);
+          final selected = library.notebook == path && library.query.isEmpty;
+          void toggle() => updateBranch(() {
+            if (!_expanded.remove(path)) _expanded.add(path);
+          });
 
-      final bookAccent = Color.lerp(
-        desktopBookColor(book),
-        PaperPalette.of(context).ink,
-        .18,
-      )!;
-      final navItem = _NavigationItem(
-        key: interactive ? ValueKey('directory-book-${book.name}') : null,
-        label: book.title,
-        tooltip: book.name.replaceAll('/', ' › '),
-        icon: PureSidebarIcon(
-          PureSidebarIconKind.bookFolder,
-          size: 17.0,
-          selected: library.notebook == book.name && library.query.isEmpty,
-          color: bookAccent,
-          tintColor: desktopBookColor(book),
-        ),
-        selected: library.notebook == book.name && library.query.isEmpty,
-        indent: depth.clamp(0, 4) * 13.0,
-        onTap: () => library.openBook(book.name),
-        trailing: !hasChildren
-            ? null
-            : _DirectoryExpandButton(
-                key: interactive
-                    ? ValueKey('directory-expand-${book.name}')
-                    : null,
-                open: open,
-                tooltip: open
-                    ? (zh ? '收起子书本' : 'Collapse sub-books')
-                    : (zh ? '展开子书本' : 'Expand sub-books'),
-                onPressed: () => setState(() {
-                  if (open) {
-                    _expanded.remove(book.name);
-                  } else {
-                    _expanded.add(book.name);
-                  }
-                }),
+          final row = widget.wrapDrop(
+            targetPath: path,
+            dropKey: ValueKey('directory-drop-$path'),
+            child: _NavigationItem(
+              key: ValueKey('directory-book-$path'),
+              label: book.title,
+              tooltip: path.replaceAll('/', ' › '),
+              icon: PureSidebarIcon(
+                PureSidebarIconKind.bookFolder,
+                size: 17,
+                selected: selected,
+                color: bookAccent,
+                tintColor: tint,
               ),
-      );
-      final row = interactive
-          ? widget.wrapDrop(
-              targetPath: book.name,
-              dropKey: ValueKey('directory-drop-${book.name}'),
-              child: navItem,
-            )
-          : navItem;
-
-      if (!hasChildren) return row;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          row,
-          DesktopCollapse(
-            open: open,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final child in children) buildBranch(child, depth + 1),
-              ],
+              selected: selected,
+              indent: depth.clamp(0, 4) * 13.0,
+              onTap: () async {
+                if ((_openingBook ?? library.notebook) != path ||
+                    library.query.isNotEmpty) {
+                  if (hasChildren && !_expanded.contains(path)) toggle();
+                  await _openFromDirectory(path);
+                } else if (hasChildren) {
+                  toggle();
+                }
+              },
+              trailing: !hasChildren
+                  ? null
+                  : _DirectoryExpandButton(
+                      key: ValueKey('directory-expand-$path'),
+                      open: open,
+                      tooltip: open
+                          ? (zh ? '收起子书本' : 'Collapse sub-books')
+                          : (zh ? '展开子书本' : 'Expand sub-books'),
+                      onPressed: toggle,
+                    ),
             ),
-          ),
-        ],
+          );
+          if (!hasChildren) return row;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              row,
+              DesktopCollapse(
+                open: open,
+                // Do not sort or instantiate descendants of closed branches.
+                child: Builder(
+                  builder: (_) => Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final child in orderedChildren(path))
+                        buildBranch(child, depth + 1),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       );
     }
 
@@ -685,14 +805,48 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   }
 
   Widget _toolbar(PaperPalette paper, {required double stageWidth}) {
-    final tokens = paper.tokens;
-    final query = library.query.trim();
-    final wide =
-        stageWidth >= 820 && MediaQuery.textScalerOf(context).scale(13) < 17;
+    final searching = library.query.trim().isNotEmpty;
+    final inBook = !searching && library.notebook != null;
+    final compact =
+        stageWidth < 610 || MediaQuery.textScalerOf(context).scale(13) > 17;
+    final title = searching
+        ? (zh ? '搜索结果' : 'Search results')
+        : inBook
+        ? (zh ? '书本' : 'Books')
+        : switch (library.section) {
+            'quick' => zh ? '速记' : 'Quick Notes',
+            'recent' => zh ? '最近' : 'Recent',
+            'starred' => zh ? '收藏' : 'Favorites',
+            _ => zh ? '首页' : 'Home',
+          };
+    final isCollection = !searching && !inBook && library.section != 'all';
+    Widget action(
+      String key,
+      String tooltip,
+      IconData icon,
+      VoidCallback onTap,
+    ) {
+      return IconButton(
+        key: ValueKey(key),
+        tooltip: tooltip,
+        onPressed: onTap,
+        icon: Icon(icon, size: 18),
+        style: IconButton.styleFrom(
+          fixedSize: const Size.square(36),
+          minimumSize: const Size.square(36),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: paper.inkMuted,
+          hoverColor: paper.tokens.accent.withValues(alpha: .1),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: tokens.border)),
+        border: Border(bottom: BorderSide(color: paper.tokens.border)),
       ),
       child: SizedBox(
         key: const ValueKey('desktop-toolbar'),
@@ -702,192 +856,81 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           children: [
             const DesktopTitleBarDragRegion(),
             Padding(
-              padding: EdgeInsets.only(left: wide ? 24 : 16, right: 12),
+              padding: EdgeInsets.only(left: compact ? 14 : 24, right: 12),
               child: Row(
                 children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: RepaintBoundary(
-                        child: _DesktopSearchPill(
-                          maxWidth: (stageWidth * .36).clamp(128, 348),
-                          query: query,
-                          wide: wide,
-                          zh: zh,
-                          onTap: widget.actions.search,
-                        ),
-                      ),
+                  if (inBook) ...[
+                    DesktopPillButton(
+                      key: const ValueKey('desktop-up'),
+                      size: 34,
+                      icon: Icons.arrow_back_rounded,
+                      iconSize: 17,
+                      tooltip: zh ? '返回上一级' : 'Go up',
+                      onPressed: library.up,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  RepaintBoundary(
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        DesktopPillButton(
-                          key: const ValueKey('top-import-btn'),
-                          size: 34,
-                          icon: Icons.file_upload_outlined,
-                          iconSize: 16.5,
-                          label: wide ? (zh ? '导入' : 'Import') : null,
-                          tooltip: zh ? '导入' : 'Import',
-                          onPressed: widget.onImport,
+                        Flexible(
+                          child: Text(
+                            title,
+                            key: const ValueKey('desktop-section-title'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: paper.ink,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -.35,
+                            ),
+                          ),
                         ),
-                        const SizedBox(width: 8),
-                        DesktopPillButton(
-                          key: const ValueKey('nav-assistant'),
-                          size: 34,
-                          icon: Icons.auto_awesome_outlined,
-                          iconSize: 16.5,
-                          label: wide ? (zh ? 'AI 助手' : 'AI Assistant') : null,
-                          tooltip: zh ? 'AI 助手' : 'AI Assistant',
-                          onPressed: widget.actions.assistant,
-                        ),
-                        const SizedBox(width: 4),
-                        DesktopWindowControls(
-                          compact: stageWidth < 500,
-                        ),
+                        if (isCollection &&
+                            library.items.isNotEmpty &&
+                            !compact) ...[
+                          const SizedBox(width: 8),
+                          LibraryCountBadge(library.items.length),
+                        ],
                       ],
                     ),
                   ),
+                  if (isCollection &&
+                      library.section == 'quick' &&
+                      widget.onNewQuickNote != null) ...[
+                    DesktopCreateButton(
+                      label: zh ? '新建速记' : 'New Quick Note',
+                      compact: compact,
+                      onPressed: widget.onNewQuickNote!,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  action(
+                    'top-search-btn',
+                    zh
+                        ? '搜索笔记、书本和脑图 (Ctrl+K)'
+                        : 'Search notes, books and maps (Ctrl+K)',
+                    Icons.search_rounded,
+                    widget.actions.search,
+                  ),
+                  action(
+                    'top-import-btn',
+                    zh ? '导入' : 'Import',
+                    Icons.file_upload_outlined,
+                    widget.onImport,
+                  ),
+                  action(
+                    'nav-assistant',
+                    zh ? 'AI 助手' : 'AI Assistant',
+                    Icons.auto_awesome_outlined,
+                    widget.actions.assistant,
+                  ),
+                  DesktopWindowControls(compact: stageWidth < 500),
                 ],
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DesktopSearchPill extends StatefulWidget {
-  const _DesktopSearchPill({
-    required this.maxWidth,
-    required this.query,
-    required this.wide,
-    required this.zh,
-    required this.onTap,
-  });
-
-  final double maxWidth;
-  final String query;
-  final bool wide;
-  final bool zh;
-  final VoidCallback onTap;
-
-  @override
-  State<_DesktopSearchPill> createState() => _DesktopSearchPillState();
-}
-
-class _DesktopSearchPillState extends State<_DesktopSearchPill> {
-  var _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final paper = PaperPalette.of(context);
-    final tokens = paper.tokens;
-    final dark = tokens.isDark;
-    final hasQuery = widget.query.isNotEmpty;
-
-    return SpringPressScale(
-      pressedScale: 0.985,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) {
-          if (!_hovered) setState(() => _hovered = true);
-        },
-        onExit: (_) {
-          if (_hovered) setState(() => _hovered = false);
-        },
-        child: GestureDetector(
-          key: const ValueKey('top-search-btn'),
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: DesktopMotion.hoverDuration,
-            curve: DesktopMotion.smooth,
-            constraints: BoxConstraints(
-              minWidth: 0,
-              maxWidth: widget.maxWidth,
-              minHeight: 36,
-              maxHeight: 36,
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 13),
-            decoration: BoxDecoration(
-              color: _hovered || hasQuery
-                  ? (dark
-                        ? tokens.surfaceCardTopSolid.withValues(alpha: 0.92)
-                        : Colors.white.withValues(alpha: 0.90))
-                  : tokens.wellBg,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: hasQuery || _hovered
-                    ? tokens.accent.withValues(alpha: dark ? 0.30 : 0.24)
-                    : (dark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : tokens.borderRgb.withValues(alpha: 0.16)),
-                width: 0.85,
-              ),
-              boxShadow: _hovered
-                  ? [
-                      BoxShadow(
-                        color: tokens.shadowRgb.withValues(
-                          alpha: dark ? 0.34 : 0.08,
-                        ),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : const [],
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.search_rounded,
-                  size: 17.5,
-                  color: hasQuery ? tokens.accentText : paper.inkMuted,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    hasQuery
-                        ? widget.query
-                        : (widget.zh
-                              ? '搜索笔记、书本和脑图'
-                              : 'Search notes, books and maps'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: hasQuery ? FontWeight.w600 : FontWeight.w400,
-                      color: hasQuery ? paper.ink : paper.inkMuted,
-                    ),
-                  ),
-                ),
-                if (widget.wide && !hasQuery)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: dark
-                          ? Colors.white.withValues(alpha: 0.07)
-                          : Colors.white.withValues(alpha: 0.68),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      'Ctrl K',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: paper.inkSubtle,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
         ),
       ),
     );
@@ -919,12 +962,16 @@ class _DirectoryExpandButton extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onTap: onPressed,
             child: SizedBox.square(
-              dimension: 28,
+              dimension: 32,
               child: Center(
                 child: AnimatedRotation(
                   turns: open ? 0.25 : 0.0,
-                  duration: DesktopMotion.collapseDuration,
-                  curve: DesktopMotion.springElastic,
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : open
+                      ? DesktopMotion.collapseDuration
+                      : DesktopMotion.collapseReverseDuration,
+                  curve: DesktopMotion.springSidebar,
                   child: Icon(
                     Icons.chevron_right_rounded,
                     size: 16.5,
@@ -954,24 +1001,28 @@ class _DesktopNavSelectionPill extends StatelessWidget {
     final dark = tokens.isDark;
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(16),
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: dark
               ? [
-                  Color.lerp(tokens.selectedFill, Colors.white, 0.05)!,
+                  Color.lerp(tokens.selectedFill, Colors.white, 0.06)!,
                   tokens.surfaceCardBottomSolid.withValues(alpha: 0.90),
                 ]
               : [
-                  Color.lerp(tokens.selectedFill, Colors.white, 0.52)!,
-                  tokens.selectedFill.withValues(alpha: 0.94),
+                  Color.lerp(
+                    tokens.surfaceCardTopSolid,
+                    Colors.white,
+                    tokens.isNeutral ? 0.0 : 0.45,
+                  )!.withValues(alpha: 0.96),
+                  tokens.selectedFill.withValues(alpha: 0.90),
                 ],
         ),
         border: Border.all(
           color: dark
               ? Colors.white.withValues(alpha: 0.10)
-              : tokens.borderRgb.withValues(alpha: 0.14),
+              : tokens.accent.withValues(alpha: tokens.isNeutral ? .18 : .30),
           width: 0.85,
         ),
         boxShadow: paper.waterDropPillShadows,
@@ -1058,9 +1109,15 @@ class _WorkspaceSectionGroupState extends State<_WorkspaceSectionGroup>
               child: AnimatedBuilder(
                 animation: _slideController,
                 builder: (context, child) {
-                  final pos = _slideController.value.clamp(-0.14, maxIdx + 0.14);
+                  final pos = _slideController.value.clamp(
+                    -0.14,
+                    maxIdx + 0.14,
+                  );
                   return Transform.translate(
-                    offset: Offset(0, pos * _WorkspaceSectionGroup.itemSlotHeight),
+                    offset: Offset(
+                      0,
+                      pos * _WorkspaceSectionGroup.itemSlotHeight,
+                    ),
                     child: child,
                   );
                 },
@@ -1071,10 +1128,7 @@ class _WorkspaceSectionGroupState extends State<_WorkspaceSectionGroup>
             ),
           ),
         ),
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: widget.children,
-        ),
+        Column(mainAxisSize: MainAxisSize.min, children: widget.children),
       ],
     );
   }
@@ -1087,6 +1141,7 @@ class _NavigationItem extends StatefulWidget {
     required this.icon,
     required this.onTap,
     this.rail = false,
+    this.labelOpacity,
     this.selected = false,
     this.paintSelection = true,
     this.indent = 0,
@@ -1098,6 +1153,7 @@ class _NavigationItem extends StatefulWidget {
   final Widget icon;
   final VoidCallback onTap;
   final bool rail;
+  final Animation<double>? labelOpacity;
   final bool selected;
   final bool paintSelection;
   final double indent;
@@ -1118,7 +1174,7 @@ class _NavigationItemState extends State<_NavigationItem> {
     final dark = tokens.isDark;
     final selected = widget.selected;
     final fg = selected ? paper.ink : paper.ink.withValues(alpha: 0.88);
-    final radius = BorderRadius.circular(999);
+    final radius = BorderRadius.circular(16);
     final hoverTint = tokens.accent.withValues(alpha: dark ? 0.11 : 0.065);
 
     final button = Semantics(
@@ -1174,35 +1230,62 @@ class _NavigationItemState extends State<_NavigationItem> {
                       data: IconThemeData(
                         color: selected ? tokens.accentText : fg,
                       ),
-                      child: widget.rail
-                          ? Center(child: widget.icon)
-                          : Padding(
-                              padding: EdgeInsets.only(
-                                left: 13 + widget.indent,
-                                right: widget.trailing == null ? 12 : 6,
-                              ),
-                              child: Row(
-                                children: [
-                                  widget.icon,
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      widget.label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: fg,
-                                        fontSize: 13.2,
-                                        fontWeight: selected
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: 11 + widget.indent,
+                          right:
+                              widget.trailing == null ||
+                                  widget.labelOpacity != null
+                              ? 10
+                              : 4,
+                        ),
+                        child: Row(
+                          children: [
+                            widget.icon,
+                            Expanded(
+                              child: FadeTransition(
+                                opacity:
+                                    widget.labelOpacity ??
+                                    kAlwaysCompleteAnimation,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 10),
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        flex: 3,
+                                        child: Text(
+                                          widget.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: fg,
+                                            fontSize: 13,
+                                            fontWeight: selected
+                                                ? FontWeight.w600
+                                                : FontWeight.w500,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                      if (widget.trailing != null)
+                                        Flexible(
+                                          flex: widget.labelOpacity == null
+                                              ? 0
+                                              : 2,
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            child: widget.trailing!,
+                                          ),
+                                        ),
+                                    ],
                                   ),
-                                  ?widget.trailing,
-                                ],
+                                ),
                               ),
                             ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -1215,9 +1298,11 @@ class _NavigationItemState extends State<_NavigationItem> {
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
-      child: widget.rail || widget.tooltip != null
-          ? Tooltip(message: widget.tooltip ?? widget.label, child: button)
-          : button,
+      child: Tooltip(
+        message: widget.rail ? widget.label : (widget.tooltip ?? ''),
+        waitDuration: const Duration(milliseconds: 720),
+        child: button,
+      ),
     );
   }
 }

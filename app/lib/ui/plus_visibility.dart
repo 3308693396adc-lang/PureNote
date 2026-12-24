@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 /// Controls floating `+` button visibility: appears on scroll/tap and
 /// automatically hides after [hold] of inactivity.
-class PlusVisibility {
+class PlusVisibility extends ChangeNotifier {
   PlusVisibility({
     this.hold = const Duration(milliseconds: 2500),
     this.hideWhenNotScrollable = false,
@@ -19,12 +21,6 @@ class PlusVisibility {
   int generation = 0;
 
   bool get _canHide => !menuOpen && (hideWhenNotScrollable || scrollable);
-
-  void attach(void Function() listener) {
-    _listener = listener;
-  }
-
-  void Function() _listener = () {};
 
   void startIdleTimer() {
     if (!_canHide) return;
@@ -77,13 +73,17 @@ class PlusVisibility {
     }
   }
 
-  void dispose() => _timer?.cancel();
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   void _set(bool value) {
     if (visible == value) return;
     visible = value;
     generation++;
-    _listener();
+    notifyListeners();
   }
 
   DateTime get now => _clock();

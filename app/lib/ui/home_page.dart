@@ -65,6 +65,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   var _transferBusy = false;
   bool get _desktop => widget.desktopActions != null;
   var _bookGridMode = false;
+  var _recentFilter = 'all';
   late final PlusVisibility _fabVisibility = PlusVisibility(
     hold: const Duration(milliseconds: 2800),
     hideWhenNotScrollable: true,
@@ -107,9 +108,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _stopCalendarClock = library.calendar.watchClock();
     unawaited(_positionStore.warmUp().catchError((Object _) {}));
-    _fabVisibility.attach(() {
-      if (mounted && !_desktop) setState(() {});
-    });
     if (!_desktop) {
       _fabVisibility.startIdleTimer();
     }
@@ -256,7 +254,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _desktop ? library : Listenable.merge([library, library.calendar]),
+      listenable: library,
       builder: (context, _) {
         final content = LayoutBuilder(
           builder: (context, constraints) => _scaffold(
@@ -270,6 +268,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           library: library,
           actions: actions,
           onImport: importFiles,
+          onNewQuickNote: _newQuickNoteDirect,
           onSettings: _openSettings,
           host: widget.host,
           onFocus: () => unawaited(
@@ -334,8 +333,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   PreferredSizeWidget _topBar({required double maxWidth}) {
     final compact = maxWidth < 420;
     final horizontalPad = maxWidth >= 640 ? 24.0 : 14.0;
-    final paper = PaperPalette.of(context);
     final theme = Theme.of(context);
+    final paper = PaperPalette.of(context);
     final chinese = Localizations.localeOf(context).languageCode == 'zh';
     final hasQuery = library.query.trim().isNotEmpty;
 
@@ -519,8 +518,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  /// Scheme C frameless editorial header row: crisp title + soft mist count
-  /// badge on the left, harmonized obsidian/crystal actions on the right.
+  /// Section heading, count and actions for views without a toolbar title.
   Widget _buildFramelessSectionHeader(
     BuildContext context, {
     required double panelWidth,
@@ -528,9 +526,44 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required bool chinese,
     required bool isMobile,
   }) {
-    final paper = PaperPalette.of(context);
     final isSearching = library.query.trim().isNotEmpty;
     final bookPath = library.notebook;
+    if (_desktop && !isSearching && bookPath == null && library.section == 'recent') {
+      final paper = PaperPalette.of(context);
+      return Padding(
+        key: const ValueKey('home-frameless-toolbar'),
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Row(
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DesktopRecentFilterBar(
+                  value: _recentFilter,
+                  chinese: chinese,
+                  onChanged: (next) {
+                    if (_recentFilter != next) {
+                      setState(() => _recentFilter = next);
+                    }
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              chinese ? '共 $itemCount 项' : '$itemCount items',
+              style: EditorialStyle.tabular(
+                TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: paper.inkMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     if (_desktop && bookPath != null && !isSearching) {
       final book = library.allBooks
           .where((b) => b.name == bookPath)
@@ -573,38 +606,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             overflow: TextOverflow.ellipsis,
             style: EditorialStyle.mastheadTitle(
               context,
-              size: ultraCompactHeader ? 17.5 : (isMobile || _desktop ? 20.0 : 23.0),
+              size: _desktop
+                  ? 15.5
+                  : (ultraCompactHeader ? 17.5 : (isMobile ? 18.0 : 23.0)),
             ),
           ),
         ),
         if (itemCount > 0) ...[
           SizedBox(width: ultraCompactHeader ? 6 : 9),
-          Flexible(
-            flex: 0,
-            child: Container(
-              key: const ValueKey('home-section-count-badge'),
-              padding: EdgeInsets.symmetric(
-                horizontal: ultraCompactHeader ? 7 : 9,
-                vertical: 3,
-              ),
-              decoration: BoxDecoration(
-                color: paper.countBadgeFill,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '$itemCount',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: EditorialStyle.tabular(
-                  TextStyle(
-                    fontSize: ultraCompactHeader ? 11.0 : 12.0,
-                    fontWeight: FontWeight.w600,
-                    color: paper.inkMuted,
-                    height: 1.15,
-                  ),
-                ),
-              ),
-            ),
+          LibraryCountBadge(
+            itemCount,
+            key: const ValueKey('home-section-count-badge'),
           ),
         ],
       ],
@@ -1058,17 +1070,19 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Widget listSurface({required bool expandBody, required Widget child}) {
       const key = ValueKey('records-main-panel');
       if (_desktop) return DesktopSurface(key: key, child: child);
-      return CloudGlassPanel(key: key, expandBody: expandBody, child: child);
+      return CloudGlassPanel(
+        key: key,
+        librarySurface: true,
+        expandBody: expandBody,
+        child: child,
+      );
     }
 
     Widget buildLocalBody() {
       if (library.loading &&
           library.notebooks.isEmpty &&
           library.entries.isEmpty) {
-        if (_desktop) return const SizedBox.shrink();
-        return const Center(
-          child: RepaintBoundary(child: CircularProgressIndicator()),
-        );
+        return const SizedBox.shrink();
       }
       if (library.error != null) {
         return Center(
@@ -1090,7 +1104,25 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
 
-      final browserItems = library.items;
+      final rawItems = library.items;
+      final browserItems =
+          _desktop && !inSubpage && library.section == 'recent' && _recentFilter != 'all'
+          ? rawItems.where((item) {
+              return switch (_recentFilter) {
+                'notes' =>
+                  item.entry != null &&
+                      (item.entry!.kind == EntryKind.markdown ||
+                          item.entry!.kind == EntryKind.text),
+                'maps' => item.mindMap != null,
+                'docs' =>
+                  item.entry != null &&
+                      (item.entry!.kind == EntryKind.pdf ||
+                          item.entry!.kind == EntryKind.docx ||
+                          item.entry!.kind == EntryKind.image),
+                _ => true,
+              };
+            }).toList()
+          : rawItems;
       final isJournalBookView =
           library.notebook != null && library.query.trim().isEmpty;
 
@@ -1240,7 +1272,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       final totalRows = browserItems.length;
-      final useShrinkWrap = _desktop ? totalRows <= 10 : totalRows <= 30;
+      final useShrinkWrap = totalRows <= 10;
       final useBookGrid =
           !isMobile &&
           _bookGridMode &&
@@ -1254,16 +1286,91 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return LayoutBuilder(
         builder: (context, panelBox) {
           final panelW = panelBox.maxWidth;
-          final showFramelessHeader =
-              !(isMobile && inSubpage) &&
-              !(isMobile && !inSubpage && library.section == 'all');
+          final showFramelessHeader = _desktop
+              ? inSubpage ||
+                    library.section == 'all' ||
+                    library.section == 'recent'
+              : !isMobile || (!inSubpage && library.section != 'all');
           final bookCols = _desktop
-              ? (panelW / 214).floor().clamp(2, 5)
+              ? (panelW / 248).floor().clamp(2, 4)
               : panelW >= 800 ? 4 : (panelW >= 540 ? 3 : 2);
-          final colGap = bookCols >= 4 ? 22.0 : (bookCols == 3 ? 18.0 : 14.0);
-          final rowGap = bookCols >= 4 ? 24.0 : (bookCols == 3 ? 20.0 : 16.0);
+          final colGap = _desktop
+              ? 14.0
+              : (bookCols >= 4 ? 22.0 : (bookCols == 3 ? 18.0 : 14.0));
+          final rowGap = _desktop
+              ? 14.0
+              : (bookCols >= 4 ? 24.0 : (bookCols == 3 ? 20.0 : 16.0));
 
           if (useBookGrid) {
+            final useGridShrinkWrap = _desktop && totalRows <= bookCols * 2;
+            final gridBrowser = _wrapPullRefresh(
+              child: LibraryBrowser(
+                items: browserItems,
+                parent: library.notebook ?? '',
+                viewKey:
+                    'shelf:${library.section}:${library.notebook}:${library.query}',
+                heading: '',
+                shrinkWrap: useGridShrinkWrap,
+                splitBooksAndNotes: false,
+                columns: bookCols,
+                bookColumns: bookCols,
+                noteColumns: 1,
+                columnSpacing: colGap,
+                rowSpacing: rowGap,
+                padding: _desktop
+                    ? const EdgeInsets.fromLTRB(14, 14, 14, 18)
+                    : EdgeInsets.fromLTRB(
+                        2,
+                        4,
+                        2,
+                        isMobile ? 104 : 112,
+                      ),
+                manual:
+                    library.query.isEmpty &&
+                    library.sortMode == 'manual' &&
+                    library.section != 'recent' &&
+                    library.section != 'starred',
+                empty: _empty(chinese: chinese),
+                cardBuilder: (item) => item.isBook
+                    ? _bookCard(
+                        item.book!,
+                        isLast: false,
+                        showInlineMenu: !isMobile,
+                        elevatedCard: true,
+                        compactCover: bookCols <= 2,
+                      )
+                    : _entryCard(
+                        item.entry!,
+                        isLast: false,
+                        showInlineMenu: !isMobile,
+                        elevatedPdfBookCard:
+                            item.entry!.kind == EntryKind.pdf,
+                        compactCover: bookCols <= 2,
+                      ),
+                indexedCardBuilder: (item, isLast) => item.isBook
+                    ? _bookCard(
+                        item.book!,
+                        isLast: isLast,
+                        showInlineMenu: !isMobile,
+                        elevatedCard: true,
+                        compactCover: bookCols <= 2,
+                      )
+                    : _entryCard(
+                        item.entry!,
+                        isLast: isLast,
+                        showInlineMenu: !isMobile,
+                        elevatedPdfBookCard:
+                            item.entry!.kind == EntryKind.pdf,
+                        compactCover: bookCols <= 2,
+                      ),
+                onItemLongPressMenu: _itemMenu,
+                onInsert: library.insertItem,
+                onMove: _moveItem,
+                onNavigate: library.openBook,
+                initialScrollOffsetForView: _initialListOffsetForView,
+                onScrollOffsetChanged: _onListOffsetChanged,
+              ),
+            );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1276,75 +1383,38 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     isMobile: isMobile,
                   ),
                 Expanded(
-                  child: KeyedSubtree(
-                    key: const ValueKey('records-main-panel'),
-                    child: _wrapPullRefresh(
-                      child: LibraryBrowser(
-                        items: browserItems,
-                        parent: library.notebook ?? '',
-                        viewKey:
-                            'shelf:${library.section}:${library.notebook}:${library.query}:$bookCols',
-                        heading: '',
-                        shrinkWrap: false,
-                        splitBooksAndNotes: false,
-                        columns: bookCols,
-                        bookColumns: bookCols,
-                        noteColumns: 1,
-                        columnSpacing: colGap,
-                        rowSpacing: rowGap,
-                        padding: EdgeInsets.fromLTRB(
-                          2,
-                          4,
-                          2,
-                          isMobile ? 104 : 112,
+                  child: _desktop
+                      ? Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (useGridShrinkWrap)
+                              GestureDetector(
+                                key: const ValueKey('desktop-blank-pull'),
+                                behavior: HitTestBehavior.opaque,
+                                onVerticalDragStart: (_) => _blankPull = 0,
+                                onVerticalDragUpdate: (event) {
+                                  _blankPull += event.delta.dy;
+                                },
+                                onVerticalDragEnd: (_) {
+                                  if (_blankPull >= 72) {
+                                    unawaited(_handlePullToRefresh());
+                                  }
+                                },
+                              ),
+                            Align(
+                              alignment: Alignment.topCenter,
+                              child: DesktopSurface(
+                                key: const ValueKey('records-main-panel'),
+                                radius: 22,
+                                child: gridBrowser,
+                              ),
+                            ),
+                          ],
+                        )
+                      : KeyedSubtree(
+                          key: const ValueKey('records-main-panel'),
+                          child: gridBrowser,
                         ),
-                        manual:
-                            library.query.isEmpty &&
-                            library.sortMode == 'manual' &&
-                            library.section != 'recent' &&
-                            library.section != 'starred',
-                        empty: _empty(chinese: chinese),
-                        cardBuilder: (item) => item.isBook
-                            ? _bookCard(
-                                item.book!,
-                                isLast: false,
-                                showInlineMenu: !isMobile,
-                                elevatedCard: true,
-                                compactCover: bookCols <= 2,
-                              )
-                            : _entryCard(
-                                item.entry!,
-                                isLast: false,
-                                showInlineMenu: !isMobile,
-                                elevatedPdfBookCard:
-                                    item.entry!.kind == EntryKind.pdf,
-                                compactCover: bookCols <= 2,
-                              ),
-                        indexedCardBuilder: (item, isLast) => item.isBook
-                            ? _bookCard(
-                                item.book!,
-                                isLast: isLast,
-                                showInlineMenu: !isMobile,
-                                elevatedCard: true,
-                                compactCover: bookCols <= 2,
-                              )
-                            : _entryCard(
-                                item.entry!,
-                                isLast: isLast,
-                                showInlineMenu: !isMobile,
-                                elevatedPdfBookCard:
-                                    item.entry!.kind == EntryKind.pdf,
-                                compactCover: bookCols <= 2,
-                              ),
-                        onItemLongPressMenu: _itemMenu,
-                        onInsert: library.insertItem,
-                        onMove: _moveItem,
-                        onNavigate: library.openBook,
-                        initialScrollOffsetForView: _initialListOffsetForView,
-                        onScrollOffsetChanged: _onListOffsetChanged,
-                      ),
-                    ),
-                  ),
                 ),
               ],
             );
@@ -1476,6 +1546,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       onOpen: (item) => item.entry != null
                           ? _open(item.entry!)
                           : _openMindMap(item.mindMap!),
+                      onOpenBook: (path) => unawaited(library.openBook(path)),
                     ),
                   Expanded(child: bodyWidget),
                 ],
@@ -1489,21 +1560,35 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             bottom: isMobile
                 ? math.max(16.0, MediaQuery.paddingOf(context).bottom + 14.0)
                 : 24,
-            child: IgnorePointer(
-              ignoring: !_fabVisibility.visible,
-              child: AnimatedOpacity(
-                opacity: _fabVisibility.visible ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 240),
-                curve: LiquidCurves.liquidEase,
-                child: AnimatedScale(
-                  scale: _fabVisibility.visible ? 1.0 : 0.72,
-                  duration: const Duration(milliseconds: 280),
-                  curve: LiquidCurves.springSettle,
-                  child: StudioCircleFab(
-                    key: const ValueKey('home-fab-add'),
-                    tooltip: chinese ? '新建与工具' : 'Create & Tools',
-                    onTap: _openDriveCreateSheet,
+            child: ListenableBuilder(
+              listenable: _fabVisibility,
+              builder: (context, child) {
+                final visible = _fabVisibility.visible;
+                final reduced = MediaQuery.disableAnimationsOf(context);
+                return IgnorePointer(
+                  ignoring: !visible,
+                  child: AnimatedOpacity(
+                    opacity: visible ? 1 : 0,
+                    duration: reduced
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    curve: LiquidCurves.liquidEase,
+                    child: AnimatedScale(
+                      scale: visible ? 1 : .86,
+                      duration: reduced
+                          ? Duration.zero
+                          : const Duration(milliseconds: 210),
+                      curve: LiquidCurves.springSettle,
+                      child: child,
+                    ),
                   ),
+                );
+              },
+              child: RepaintBoundary(
+                child: StudioCircleFab(
+                  key: const ValueKey('home-fab-add'),
+                  tooltip: chinese ? '新建与工具' : 'Create & Tools',
+                  onTap: _openDriveCreateSheet,
                 ),
               ),
             ),
@@ -1516,13 +1601,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) => _fabVisibility.onUserInteraction(),
-      onPointerMove: (_) => _fabVisibility.onUserInteraction(),
       onPointerSignal: (_) => _fabVisibility.onUserInteraction(),
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification is ScrollStartNotification ||
-              notification is ScrollUpdateNotification ||
-              notification is UserScrollNotification) {
+              notification is ScrollUpdateNotification) {
             _fabVisibility.onScroll();
           } else if (notification is ScrollEndNotification) {
             _fabVisibility.onScrollEnd();
@@ -1738,6 +1821,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               chinese ? '暂无内容' : 'Empty',
           ];
 
+    final recentRecord = _desktop
+        ? library.recentRecordForBook(book.name)
+        : null;
+
     if (_desktop && library.notebook != null && library.query.trim().isEmpty) {
       return DesktopJournalRow(
         key: ValueKey('journal-subbook-${book.name}'),
@@ -1746,7 +1833,12 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         chinese: chinese,
         isLast: isLast,
         bookDetails: (
-          cover: DesktopBookCover(book: book, repo: library.repo),
+          cover: DesktopBookCover(
+            book: book,
+            repo: library.repo,
+            recentRecord: recentRecord,
+            chinese: chinese,
+          ),
           summary: countParts.join(' · '),
         ),
         onTap: () => library.openBook(book.name),
@@ -1760,6 +1852,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         book: book,
         repo: library.repo,
         summary: countParts.join(' · '),
+        recentRecord: recentRecord,
+        chinese: chinese,
         onTap: () => library.openBook(book.name),
         onMenu: () => _notebookMenu(book),
       );
@@ -1784,11 +1878,21 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
     }
 
+    final recentTitle = recentRecord == null
+        ? null
+        : (recentRecord.item.title.trim().isEmpty
+              ? uiLabel(context, AppText.untitled)
+              : recentRecord.item.title.trim());
     final desktop = _desktop ||
         (!(widget.shellIsMobile ?? false) && MediaQuery.sizeOf(context).width >= 820);
     return CloudGlassRowTile(
       title: book.title,
-      subtitle: [...countParts, if (!desktop) dateStr].join(' · '),
+      subtitle: [
+        ...countParts,
+        if (_desktop && recentTitle != null)
+          chinese ? '最近：$recentTitle' : 'Recent: $recentTitle',
+        if (!desktop) dateStr,
+      ].join(' · '),
       hoverRadius: _desktop ? 16 : 0,
       useThemeHoverTint: _desktop,
       trailing: desktop ? Text(
@@ -1796,7 +1900,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         style: EditorialStyle.tabular(TextStyle(fontSize: 13, color: paper.inkMuted)),
       ) : null,
       showLeading: _desktop,
-      leading: _desktop ? DesktopBookCover(book: book, repo: library.repo) : null,
+      leading: _desktop
+          ? DesktopBookCover(
+              book: book,
+              repo: library.repo,
+              recentRecord: recentRecord,
+              chinese: chinese,
+            )
+          : null,
       showDivider: !isLast,
       showChevron: false,
       padding: _desktop

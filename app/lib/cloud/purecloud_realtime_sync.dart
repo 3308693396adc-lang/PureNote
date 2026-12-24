@@ -1427,6 +1427,17 @@ class PureCloudRealtimeSyncService extends ChangeNotifier {
     return _runSync(silent: false, restoreOnly: true);
   }
 
+  /// Resolves a sync-protection pause by performing a lossless two-way union
+  /// merge: resets the stale local 3-way baseline so neither local nor cloud
+  /// files are deleted, uploads local-only notes, downloads cloud-only notes,
+  /// and resumes normal realtime syncing.
+  Future<CloudGlassSyncReport?> resolveProtectionKeepLocal() async {
+    if (isPureCloudMode) throw StateError('请先连接网盘');
+    await cancelDirectSync();
+    _pausedByUser = false;
+    return _runSync(silent: false, keepBothOnBaselineReset: true);
+  }
+
   RandomAccessFile? _lockVault(VaultFs fs) {
     if (!Platform.isWindows || fs is! DirectoryVaultFs) return null;
     final file = File('${fs.root.path}/.recording/locks/drive.lock');
@@ -1441,7 +1452,11 @@ class PureCloudRealtimeSyncService extends ChangeNotifier {
     }
   }
 
-  Future<CloudGlassSyncReport?> _runSync({required bool silent, bool restoreOnly = false}) async {
+  Future<CloudGlassSyncReport?> _runSync({
+    required bool silent,
+    bool restoreOnly = false,
+    bool keepBothOnBaselineReset = false,
+  }) async {
     if (_disposed || _awaitingDrive) return null;
     final epoch = _accountEpoch;
     rebindVaultIfNeeded();
@@ -1540,6 +1555,7 @@ class PureCloudRealtimeSyncService extends ChangeNotifier {
         final report = await syncer.sync(
           activeEditingPath: editState?.path,
           hasUnsavedDraft: editState?.hasUnsavedDraft ?? false,
+          keepBothOnBaselineReset: keepBothOnBaselineReset,
           isCancelled: () => session.cancelled || _disposed,
           onProgress: (msg) {
             if (!_disposed) {

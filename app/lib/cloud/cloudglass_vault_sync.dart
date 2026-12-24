@@ -436,6 +436,7 @@ class CloudGlassVaultSync {
     bool Function()? isCancelled,
     String? activeEditingPath,
     bool hasUnsavedDraft = true,
+    bool keepBothOnBaselineReset = false,
   }) async {
     if (await fs.exists(LibraryTree.journal)) {
       throw StateError('存在未完成的目录移动日志，请先打开书架完成自动恢复后再同步');
@@ -508,7 +509,9 @@ class CloudGlassVaultSync {
         manifestFileName, isCancelled: isCancelled,
       );
     }
-    if (direct is DirectNoteBackend && baseState.revision > 0 &&
+    if (direct is DirectNoteBackend &&
+        !keepBothOnBaselineReset &&
+        baseState.revision > 0 &&
         baseState.savedNotesRoot == syncRootId &&
         (!initialRemote.initialized ||
             (baseState.vaultId == initialRemote.vaultId &&
@@ -544,8 +547,10 @@ class CloudGlassVaultSync {
 
     // Reuse local 3-way baseline across PureCloud <-> Direct Cloud channel switches
     // when pointing at the same cloud vault, while resetting safely if remote was
-    // uninitialized or switched to a distinct vault.
-    final baselineUsable = _canReuseLocalBaseline(
+    // uninitialized, switched to a distinct vault, or explicitly performing a
+    // lossless union recovery (keepBothOnBaselineReset).
+    final baselineUsable = !keepBothOnBaselineReset &&
+        _canReuseLocalBaseline(
       savedNotesRoot: baseState.savedNotesRoot,
       currentSyncRootId: syncRootId,
       savedVaultId: baseState.vaultId,
@@ -579,7 +584,11 @@ class CloudGlassVaultSync {
     // Load local deletion tombstones so user-deleted notes/books NEVER resurrect
     // even when the local 3-way baseline was missing, stale (e.g. stuck on an
     // earlier failed sync), or reset across transport changes.
-    final localDeletions = await VaultRepository.readLocalDeletions(fs);
+    // During explicit keepBothOnBaselineReset recovery, ignore prior local
+    // tombstones so neither side loses files.
+    final localDeletions = keepBothOnBaselineReset
+        ? (files: const <String, int>{}, dirs: const <String, int>{})
+        : await VaultRepository.readLocalDeletions(fs);
     final localDeletedFiles = localDeletions.files;
     final localDeletedDirs = localDeletions.dirs;
 
@@ -628,6 +637,7 @@ class CloudGlassVaultSync {
     final uploadedBlobHashes = <String>{
       for (final e in remoteFiles.values) e.sha256,
     };
+    final explicitlyDeletedFromRemote = <String, String>{};
 
     Future<Uint8List> fetchVerifiedBlob(
       CloudSyncFileEntry remoteEntry,
@@ -699,13 +709,16 @@ class CloudGlassVaultSync {
     }
 
     // A listing omission is not evidence of a deletion. Require the local
-    // repository's deletion record or the peer's matching prior file hash.
-    if (direct is DirectNoteBackend) {
+    // repository's deletion record or the peer's valid remote deletion/move proof.
+    if (direct is DirectNoteBackend && !keepBothOnBaselineReset) {
       if (!baselineUsable && remoteFiles.entries.any((e) =>
           !_isInternalMetadataPath(e.key) && !localFiles.containsKey(e.key) &&
           isTombstonedLocally(e.key, e.value))) {
         throw StateError('同步保护：本机删除记录与云端未配对，请先核对笔记目录');
       }
+      final remoteShaSet = <String>{
+        for (final entry in remoteFiles.values) entry.sha256,
+      };
       for (final e in effectiveBase.entries) {
         final path = e.key;
         if (_isInternalMetadataPath(path) || skippedLargeSet.contains(path)) continue;
@@ -715,9 +728,20 @@ class CloudGlassVaultSync {
             !isTombstonedLocally(path, remote)) {
           throw StateError('同步保护：本地文件缺失，请检查笔记目录或找回云端文件');
         }
-        if (remote == null && local?.sha256 == e.value &&
-            initialRemote.deletedFiles[path] != e.value) {
-          throw StateError('同步保护：云端文件缺失，已保留本地内容');
+        if (remote == null && local?.sha256 == e.value) {
+          final remoteDeletedSha = initialRemote.deletedFiles[path];
+          // PN-BUG-039: Accept both exact-hash deletion proof (H1 == H1) and
+          // edit-then-delete/rename proof (peer edited H1 -> H2, synced, then
+          // deleted/moved H2, recording deletedFiles[path] = H2 on a newer rev),
+          // as well as verified content-preserving move/rename to another path.
+          final hasValidDeleteProof =
+              remoteDeletedSha == e.value ||
+              (_isValidSha256Hex(remoteDeletedSha) &&
+                  initialRemoteRevision > effectiveBaseRevision);
+          final movedElsewhereInRemote = remoteShaSet.contains(e.value);
+          if (!hasValidDeleteProof && !movedElsewhereInRemote) {
+            throw StateError('同步保护：云端文件缺失，已保留本地内容');
+          }
         }
       }
     }
@@ -841,8 +865,12 @@ class CloudGlassVaultSync {
       if (local == null && remote != null) {
         if ((baseSha != null && baseSha == remote.sha256) ||
             (baseSha == null && isTombstonedLocally(path, remote))) {
-          // Deleted locally on this device -> remove from cloud manifest.
+          // Deleted locally on this device -> remove from cloud manifest and
+          // record explicit deletion proof so offline peers accept it cleanly.
           finalManifestFiles.remove(path);
+          if (!_isInternalMetadataPath(path)) {
+            explicitlyDeletedFromRemote[path] = remote.sha256;
+          }
         } else {
           // Created or updated on another device -> download & write atomically.
           onProgress?.call('正在拉取新增内容 · 核对文件 ($pathNumber/${allPaths.length})：$path');
@@ -1321,12 +1349,27 @@ class CloudGlassVaultSync {
         manifestFileName,
         isCancelled: isCancelled,
       );
-      if (direct is DirectNoteBackend && remoteInitialized &&
-          (!latestRemote.initialized || latestRemote.revision < initialRemoteRevision ||
-           latestRemote.vaultId != initialRemote.vaultId ||
-           remoteFiles.entries.any((e) => !_isInternalMetadataPath(e.key) &&
-               !latestRemote.files.containsKey(e.key) &&
-               latestRemote.deletedFiles[e.key] != e.value.sha256))) {
+      if (direct is DirectNoteBackend &&
+          !keepBothOnBaselineReset &&
+          remoteInitialized &&
+          (!latestRemote.initialized ||
+              latestRemote.revision < initialRemoteRevision ||
+              latestRemote.vaultId != initialRemote.vaultId ||
+              remoteFiles.entries.any((e) {
+                if (_isInternalMetadataPath(e.key) ||
+                    latestRemote.files.containsKey(e.key)) {
+                  return false;
+                }
+                final delProof = latestRemote.deletedFiles[e.key];
+                final hasProof =
+                    delProof == e.value.sha256 ||
+                    (_isValidSha256Hex(delProof) &&
+                        latestRemote.revision > initialRemoteRevision);
+                final movedElsewhere = latestRemote.files.values.any(
+                  (r) => r.sha256 == e.value.sha256,
+                );
+                return !hasProof && !movedElsewhere;
+              }))) {
         throw StateError('同步保护：云端清单发生异常变化，请重新同步');
       }
       if (latestRemote.vaultId.isNotEmpty) {
@@ -1686,12 +1729,28 @@ class CloudGlassVaultSync {
       committedUpdatedAtMs = nowUtc.millisecondsSinceEpoch;
 
       onProgress?.call('正在提交云端同步清单 (rev $committedRevision)…');
-      if (direct is DirectNoteBackend && latestRemote.files.entries.any((e) =>
-          !_isInternalMetadataPath(e.key) && !finalManifestFiles.containsKey(e.key) &&
-          !isTombstonedLocally(e.key, e.value))) {
+      if (direct is DirectNoteBackend &&
+          !keepBothOnBaselineReset &&
+          latestRemote.files.entries.any((e) =>
+              !_isInternalMetadataPath(e.key) &&
+              !finalManifestFiles.containsKey(e.key) &&
+              !explicitlyDeletedFromRemote.containsKey(e.key) &&
+              !isTombstonedLocally(e.key, e.value))) {
         throw StateError('同步保护：同步期间文件发生变化，已保留云端内容');
       }
       final sortedPaths = finalManifestFiles.keys.toList()..sort();
+      final nextDeletedFiles = <String, String>{
+        for (final e in latestRemote.deletedFiles.entries)
+          if (!finalManifestFiles.containsKey(e.key)) e.key: e.value,
+        for (final e in explicitlyDeletedFromRemote.entries)
+          if (!finalManifestFiles.containsKey(e.key)) e.key: e.value,
+        for (final e in latestRemote.files.entries)
+          if (!finalManifestFiles.containsKey(e.key) &&
+              !_isInternalMetadataPath(e.key) &&
+              (explicitlyDeletedFromRemote.containsKey(e.key) ||
+                  isTombstonedLocally(e.key, e.value)))
+            e.key: e.value.sha256,
+      };
       final manifestJson = {
         'version': 1,
         'vaultId': committedVaultId,
@@ -1701,14 +1760,8 @@ class CloudGlassVaultSync {
         'platform': Platform.operatingSystem,
         'updatedAt': nowUtc.toIso8601String(),
         'emptyDirs': mergedEmptyDirs,
-        if (direct is DirectNoteBackend) 'deletedFiles': {
-          for (final e in latestRemote.deletedFiles.entries)
-            if (!finalManifestFiles.containsKey(e.key)) e.key: e.value,
-          for (final e in latestRemote.files.entries)
-            if (!finalManifestFiles.containsKey(e.key) &&
-                !_isInternalMetadataPath(e.key) && isTombstonedLocally(e.key, e.value))
-              e.key: e.value.sha256,
-        },
+        if (direct is DirectNoteBackend || nextDeletedFiles.isNotEmpty)
+          'deletedFiles': nextDeletedFiles,
         'files': {
           for (final p in sortedPaths) p: finalManifestFiles[p]!.toJson(),
         },
@@ -2157,14 +2210,21 @@ class CloudGlassVaultSync {
         }
       }
     }
+    final deletedFiles = <String, String>{};
+    if (decoded['deletedFiles'] is Map) {
+      for (final e in (decoded['deletedFiles'] as Map).entries) {
+        if (e.key is String && e.value is String) {
+          final k = _cleanVaultPath(e.key as String);
+          final sha = (e.value as String).trim();
+          if (k != null && sha.isNotEmpty && !files.containsKey(k)) {
+            deletedFiles[k] = sha;
+          }
+        }
+      }
+    }
     return (
       initialized: true,
-      deletedFiles: <String,String>{
-        if (decoded['deletedFiles'] is Map)
-          for (final e in (decoded['deletedFiles'] as Map).entries)
-            if (e.key is String && e.value is String && !files.containsKey(e.key))
-              e.key as String: e.value as String,
-      },
+      deletedFiles: deletedFiles,
       vaultId: vaultId,
       revision: rev,
       updatedAtMs: updatedAtMs,
@@ -2172,6 +2232,11 @@ class CloudGlassVaultSync {
       emptyDirs: emptyDirs,
     );
   }
+
+  static final RegExp _sha256HexRe = RegExp(r'^[0-9a-f]{64}$');
+
+  static bool _isValidSha256Hex(String? value) =>
+      value != null && _sha256HexRe.hasMatch(value.trim());
 
   bool _sameKeyHashes(
     Map<String, CloudSyncFileEntry> a,

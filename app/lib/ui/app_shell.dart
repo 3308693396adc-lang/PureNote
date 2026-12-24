@@ -51,7 +51,8 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
       value: 1.0,
     );
     _pageFadeAnimation = _ClampedPageFadeAnimation(_pageTransitionController);
-    if (kReleaseMode && AppUpdateService.shouldAutoCheck(widget.host.settings)) {
+    if (kReleaseMode &&
+        AppUpdateService.shouldAutoCheck(widget.host.settings)) {
       _updateCheckTimer = Timer(const Duration(seconds: 3), () {
         unawaited(_runSilentUpdateCheck());
       });
@@ -169,9 +170,7 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   Future<void> _openSettings(BuildContext context) async {
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(host: widget.host),
-      ),
+      MaterialPageRoute<void>(builder: (_) => SettingsPage(host: widget.host)),
     );
     await widget.library.refresh();
   }
@@ -236,7 +235,10 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                         embeddedInStudioShell: true,
                         shellIsMobile: !desktop && isMobile,
                         desktopActions: desktop
-                            ? (search: openGlobalSearch, assistant: showAssistant)
+                            ? (
+                                search: openGlobalSearch,
+                                assistant: showAssistant,
+                              )
                             : null,
                       ),
                     ),
@@ -447,7 +449,9 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                         iconSize: 19,
                         glassSurface: true,
                         tooltip: chinese ? '新对话' : 'New Chat',
-                        onTap: canNewChat ? () => aiState?.startNewChat() : null,
+                        onTap: canNewChat
+                            ? () => aiState?.startNewChat()
+                            : null,
                       ),
                       if (hasTurns || wideAi) ...[
                         const SizedBox(width: 6),
@@ -516,6 +520,14 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
           );
         }
 
+        final actionSize = isMobile ? (tight ? 36.0 : 40.0) : btnSize;
+        final actionGap = isMobile ? 4.0 : 8.0;
+        final focus = PureFocusTrigger(
+          key: const ValueKey('pure-focus-trigger'),
+          host: widget.host,
+          onTap: () =>
+              unawaited(showPureFocusSheet(context, host: widget.host)),
+        );
         return SizedBox(
           height: 54,
           child: Stack(
@@ -529,7 +541,9 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                   children: [
                     if (showCenteredDesktopIsland)
                       Align(
-                        alignment: width < 1024 ? Alignment.centerLeft : Alignment.center,
+                        alignment: width < 1024
+                            ? Alignment.centerLeft
+                            : Alignment.center,
                         child: PureSectionFloatingIsland(
                           activeSection: activeSection,
                           chinese: chinese,
@@ -548,67 +562,88 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                             child: child,
                           ),
                         ),
-                      )
-                    else
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: PureFocusTrigger(
-                          key: const ValueKey('pure-focus-trigger'),
-                          host: widget.host,
-                          onTap: () => unawaited(
-                            showPureFocusSheet(context, host: widget.host),
-                          ),
-                        ),
                       ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
+                    Row(
+                      children: [
+                        if (showCenteredDesktopIsland)
+                          const Spacer()
+                        else
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (isMobile &&
+                                        !DesktopWindowController
+                                            .instance
+                                            .isAvailable) ...[
+                                      Text(
+                                        'PureNote',
+                                        key: const ValueKey(
+                                          'mobile-workspace-title',
+                                        ),
+                                        style: TextStyle(
+                                          color: paper.ink,
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: -.4,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    focus,
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                         CloudGlassIconButton(
                           key: const ValueKey('top-import-btn'),
-                          icon: Icons.add_rounded,
-                          size: btnSize,
+                          icon: isMobile
+                              ? Icons.file_upload_outlined
+                              : Icons.add_rounded,
+                          size: actionSize,
                           iconSize: 21,
-                          glassSurface: true,
+                          glassSurface: !isMobile,
                           tooltip: chinese ? '导入文件' : 'Import Files',
                           onTap: () => _homeKey.currentState?.importFiles(),
                         ),
-                        const SizedBox(width: 8),
-                          CloudGlassIconButton(
-                            key: const ValueKey('top-search-btn'),
-                            icon: Icons.search_rounded,
-                            size: btnSize,
-                            iconSize: 19.5,
-                            selected: hasQuery,
-                            glassSurface: !hasQuery,
-                            tooltip: chinese ? '搜索' : 'Search',
-                            onTap: () => _openSearchOverlay(context),
-                          ),
-                          const SizedBox(width: 8),
-                          CloudGlassIconButton(
-                            key: const ValueKey('nav-assistant'),
-                            icon: Icons.auto_awesome_outlined,
-                            size: btnSize,
-                            iconSize: 19,
-                            glassSurface: true,
-                            tooltip: chinese ? 'AI 助手' : 'AI Assistant',
-                            onTap: showAssistant,
-                          ),
-                          const SizedBox(width: 8),
-                          CloudGlassIconButton(
-                            key: const ValueKey('top-settings-btn'),
-                            icon: Icons.settings_outlined,
-                            size: btnSize,
-                            iconSize: 19,
-                            glassSurface: true,
-                            tooltip: chinese ? '设置' : 'Settings',
-                            onTap: () => _openSettings(context),
-                          ),
-                          const DesktopWindowControls(),
-                        ],
-                      ),
+                        SizedBox(width: actionGap),
+                        CloudGlassIconButton(
+                          key: const ValueKey('top-search-btn'),
+                          icon: Icons.search_rounded,
+                          size: actionSize,
+                          iconSize: 19.5,
+                          selected: hasQuery,
+                          glassSurface: !isMobile && !hasQuery,
+                          tooltip: chinese ? '搜索' : 'Search',
+                          onTap: () => _openSearchOverlay(context),
+                        ),
+                        SizedBox(width: actionGap),
+                        CloudGlassIconButton(
+                          key: const ValueKey('nav-assistant'),
+                          icon: Icons.auto_awesome_outlined,
+                          size: actionSize,
+                          iconSize: 19,
+                          glassSurface: !isMobile,
+                          tooltip: chinese ? 'AI 助手' : 'AI Assistant',
+                          onTap: showAssistant,
+                        ),
+                        SizedBox(width: actionGap),
+                        CloudGlassIconButton(
+                          key: const ValueKey('top-settings-btn'),
+                          icon: Icons.settings_outlined,
+                          size: actionSize,
+                          iconSize: 19,
+                          glassSurface: !isMobile,
+                          tooltip: chinese ? '设置' : 'Settings',
+                          onTap: () => _openSettings(context),
+                        ),
+                        DesktopWindowControls(compact: isMobile),
+                      ],
                     ),
                   ],
                 ),

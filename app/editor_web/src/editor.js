@@ -1,4 +1,4 @@
-import { Editor, Extension, Mark, mergeAttributes } from '@tiptap/core'
+import { Editor, Extension, Mark, Node, mergeAttributes } from '@tiptap/core'
 import { StarterKit } from '@tiptap/starter-kit'
 import { Image } from '@tiptap/extension-image'
 import { Placeholder } from '@tiptap/extension-placeholder'
@@ -13,6 +13,7 @@ import { TableMap, selectedRect, addRowAfter, addColumnAfter, deleteRow, deleteC
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import { miniMapExtension, readOutline } from './mini_map.js'
 import { imageNodeView, hideImageActionPopover } from './image_node_view.js'
+import { videoNodeView } from './video_node_view.js'
 import { showContextMenu, hideContextMenu } from './context_menu.js'
 import { looksLikeMarkdown, markdownToEditorHtml, sanitizePastedHtmlTables } from './markdown_paste.js'
 
@@ -41,6 +42,7 @@ let annotationsEnabled = true
 let contextMenuEnabled = true
 let touchSelectionTimer = null
 let touchPointerActive = false
+let lastTouchActivityAt = 0
 let commentPreviews = Object.create(null)
 let pointerSelecting = false
 let bubbleRaf = null
@@ -512,6 +514,85 @@ const VaultImage = Image.extend({
   },
 })
 
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i
+const MAX_INLINE_PASTE_VIDEO_BYTES = 25 * 1024 * 1024
+
+function isVideoFileCandidate(file, mimeType = '') {
+  const mime = String(mimeType || file?.type || '').toLowerCase()
+  if (mime.startsWith('video/')) return true
+  const name = String(file?.name || '').trim()
+  return Boolean(name && VIDEO_EXT_RE.test(name))
+}
+
+function forwardVideoFileToHost(file, mimeType = '') {
+  if (!file) return false
+  const name = String(file.name || '')
+  const mime = String(mimeType || file.type || '')
+  const size = typeof file.size === 'number' ? file.size : 0
+  if (size > MAX_INLINE_PASTE_VIDEO_BYTES || typeof FileReader !== 'function') {
+    post({ type: 'paste-clipboard-files', preferVideo: true, name, mime, size })
+    return true
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    post({ type: 'paste-video', mime, name, size, dataUrl: reader.result })
+  }
+  reader.onerror = () => {
+    post({ type: 'paste-clipboard-files', preferVideo: true, name, mime, size })
+  }
+  reader.readAsDataURL(file)
+  return true
+}
+
+const VaultVideo = Node.create({
+  name: 'video',
+  group: 'block',
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      src: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('src'),
+        renderHTML: (attributes) => (attributes.src ? { src: attributes.src } : {}),
+      },
+      vaultSrc: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-vault-src'),
+        renderHTML: (attributes) => (attributes.vaultSrc ? { 'data-vault-src': attributes.vaultSrc } : {}),
+      },
+      title: {
+        default: '',
+        parseHTML: (element) =>
+          element.getAttribute('data-title') || element.getAttribute('title') || '',
+        renderHTML: (attributes) => (attributes.title ? { 'data-title': attributes.title } : {}),
+      },
+      displayWidth: {
+        default: null,
+        parseHTML: (element) => Number(element.getAttribute('data-recording-width')) || null,
+        renderHTML: (attributes) =>
+          attributes.displayWidth ? { 'data-recording-width': attributes.displayWidth } : {},
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'video[data-vault-src]' }, { tag: 'video[src]' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return [
+      'video',
+      mergeAttributes(
+        { controls: 'controls', playsinline: 'playsinline', preload: 'metadata' },
+        HTMLAttributes,
+      ),
+    ]
+  },
+  addNodeView() {
+    return (props) => videoNodeView(props, post)
+  },
+})
+
 function post(message) {
   const payload = JSON.stringify(message)
   if (window.RecordingBridge && window.RecordingBridge.postMessage) {
@@ -526,7 +607,7 @@ function protectAdjacentImage(backward, event) {
   const boundary = backward ? $from.before(1) : $from.after(1)
   const resolved = editor.state.doc.resolve(boundary)
   const adjacent = backward ? resolved.nodeBefore : resolved.nodeAfter
-  if (adjacent?.type.name !== 'image') return false
+  if (adjacent?.type.name !== 'image' && adjacent?.type.name !== 'video') return false
   event.preventDefault()
   editor.commands.setNodeSelection(backward ? boundary - adjacent.nodeSize : boundary)
   return true
@@ -766,6 +847,81 @@ function hideCommentTooltip() {
   if (el) el.hidden = true
 }
 
+function isEventInsideContextMenu(event) {
+  const menuEl = document?.getElementById?.('recording-context-menu')
+  const target = event?.target
+  if (!menuEl || !target || typeof target.nodeType !== 'number') return false
+  try {
+    return menuEl.contains(target)
+  } catch {
+    return false
+  }
+}
+
+function hasLiveDomSelectionInEditor() {
+  try {
+    const domSel = window.getSelection?.()
+    if (!domSel || domSel.rangeCount === 0 || domSel.isCollapsed) return null
+    const text = String(domSel.toString() || '')
+    if (!text.trim()) return null
+    const editorDom = editor?.view?.dom
+    if (editorDom) {
+      const range = domSel.getRangeAt(0)
+      const anchorIn = domSel.anchorNode && editorDom.contains(domSel.anchorNode)
+      const focusIn = domSel.focusNode && editorDom.contains(domSel.focusNode)
+      const startIn = range?.startContainer && editorDom.contains(range.startContainer)
+      const endIn = range?.endContainer && editorDom.contains(range.endContainer)
+      if (!anchorIn && !focusIn && !startIn && !endIn) return null
+      return { domSel, range, text }
+    }
+    return { domSel, range: domSel.getRangeAt(0), text }
+  } catch {
+    return null
+  }
+}
+
+function syncProseMirrorSelectionFromDom(domInfo) {
+  if (!domInfo?.range || !editor?.view?.posAtDOM) return null
+  try {
+    const { range } = domInfo
+    const rawStart = editor.view.posAtDOM(range.startContainer, range.startOffset)
+    const rawEnd = editor.view.posAtDOM(range.endContainer, range.endOffset)
+    if (typeof rawStart !== 'number' || typeof rawEnd !== 'number') return null
+    const docSize = editor.state.doc.content.size
+    const from = Math.max(0, Math.min(docSize, Math.min(rawStart, rawEnd)))
+    const to = Math.max(0, Math.min(docSize, Math.max(rawStart, rawEnd)))
+    if (to <= from) return null
+    const text = editor.state.doc.textBetween(from, to, '\n')
+    if (!text.trim()) return null
+    const cur = editor.state.selection
+    if (cur && !cur.empty && cur.from === from && cur.to === to) return cur
+    const nextSel = TextSelection.create(editor.state.doc, from, to)
+    editor.view.dispatch(editor.state.tr.setSelection(nextSel).setMeta('addToHistory', false))
+    return editor.state.selection
+  } catch {
+    return null
+  }
+}
+
+function resolveTouchSelection() {
+  const pmSel = editor?.state?.selection
+  const domInfo = hasLiveDomSelectionInEditor()
+  if (domInfo) {
+    const pmText = pmSel && !pmSel.empty
+      ? editor.state.doc.textBetween(pmSel.from, pmSel.to, '\n')
+      : ''
+    if (!pmSel || pmSel.empty || pmText.trim() !== domInfo.text.trim()) {
+      const synced = syncProseMirrorSelectionFromDom(domInfo)
+      if (synced && !synced.empty) return synced
+    }
+  }
+  if (pmSel && !pmSel.empty) {
+    const text = editor.state.doc.textBetween(pmSel.from, pmSel.to, '\n')
+    if (text.trim()) return pmSel
+  }
+  return null
+}
+
 function selectionViewportRect(selection) {
   try {
     const domSel = window.getSelection?.()
@@ -774,7 +930,29 @@ function selectionViewportRect(selection) {
       const rect = range.getBoundingClientRect()
       if (rect && (rect.width > 0 || rect.height > 0)) return rect
       const rects = range.getClientRects?.()
-      if (rects && rects.length > 0) return rects[0]
+      if (rects && rects.length > 0) {
+        let top = Infinity
+        let left = Infinity
+        let bottom = -Infinity
+        let right = -Infinity
+        for (const r of rects) {
+          if (!r || (r.width <= 0 && r.height <= 0)) continue
+          if (r.top < top) top = r.top
+          if (r.left < left) left = r.left
+          if (r.bottom > bottom) bottom = r.bottom
+          if (r.right > right) right = r.right
+        }
+        if (Number.isFinite(top) && Number.isFinite(bottom)) {
+          return {
+            top,
+            bottom,
+            left,
+            right,
+            width: Math.max(1, right - left),
+            height: Math.max(1, bottom - top),
+          }
+        }
+      }
     }
   } catch {}
   try {
@@ -895,40 +1073,67 @@ function scheduleSelectionBubble() {
   }
 }
 
-function scheduleTouchSelectionMenu(delayMs = 260) {
+function scheduleTouchSelectionMenu(delayMs = 260, { hideCurrent = true } = {}) {
   cancelTouchSelectionMenu()
   if (!isTouchOrMobileContext()) return
-  const selection = editor?.state?.selection
-  if (!selection || selection.empty || isEditorUnfocused()) {
+  const domInfo = hasLiveDomSelectionInEditor()
+  const selection = resolveTouchSelection()
+  if (!selection) {
     hideContextMenu()
     contextMenuBookmark = null
     return
   }
-  const selText = editor.state.doc.textBetween(selection.from, selection.to, '\n')
-  if (!selText.trim()) {
+  if (isEditorUnfocused() && !domInfo) {
     hideContextMenu()
     contextMenuBookmark = null
     return
   }
   // Hide while the user is actively dragging handles or resizing the selection.
-  hideContextMenu()
-  if (touchPointerActive) return
+  if (hideCurrent) {
+    hideContextMenu()
+  }
+  // PN-BUG-038: Always schedule a debounced restore even when touchPointerActive
+  // is true. On Android WebView, dragging native teardrop selection handles lets
+  // Chromium's TouchSelectionController swallow touchend/touchcancel, which
+  // previously left touchPointerActive stuck at true and suppressed the pill
+  // permanently after expanding a selection across multiple characters.
+  const effectiveDelay = touchPointerActive ? Math.max(delayMs, 300) : Math.max(0, delayMs)
   touchSelectionTimer = setTimeout(() => {
     touchSelectionTimer = null
+    if (touchPointerActive) {
+      const idleMs = Date.now() - lastTouchActivityAt
+      if (idleMs < 240) {
+        scheduleTouchSelectionMenu(220, { hideCurrent: false })
+        return
+      }
+      touchPointerActive = false
+      pointerSelecting = false
+    }
     openTouchSelectionMenuNow()
-  }, Math.max(0, delayMs))
+  }, effectiveDelay)
 }
 
 function openTouchSelectionMenuNow() {
   cancelTouchSelectionMenu()
-  if (!isTouchOrMobileContext() || touchPointerActive || isEditorUnfocused()) {
+  if (!isTouchOrMobileContext() || touchPointerActive) {
     return false
   }
-  const selection = editor?.state?.selection
+  const domInfo = hasLiveDomSelectionInEditor()
+  const selection = resolveTouchSelection()
   if (!selection || selection.empty) {
     hideContextMenu()
     contextMenuBookmark = null
     return false
+  }
+  if (isEditorUnfocused()) {
+    if (!domInfo) {
+      hideContextMenu()
+      contextMenuBookmark = null
+      return false
+    }
+    // Native teardrop handles or IME panel switches on Android can transiently
+    // flicker focus while keeping an active DOM selection inside the editor.
+    setEditorBlurred(false)
   }
   const selText = editor.state.doc.textBetween(selection.from, selection.to, '\n')
   if (!selText.trim()) {
@@ -938,6 +1143,11 @@ function openTouchSelectionMenuNow() {
   }
   const rect = selectionViewportRect(selection)
   if (!rect || (rect.width === 0 && rect.height === 0)) {
+    hideContextMenu()
+    return false
+  }
+  const effectiveVh = currentEffectiveViewportHeight()
+  if (effectiveVh > 0 && (rect.bottom <= 0 || rect.top >= effectiveVh)) {
     hideContextMenu()
     return false
   }
@@ -1252,6 +1462,7 @@ const editor = new Editor({
     miniMapExtension(editMiniMap, isZhLocale),
     RichBlockStyle,
     VaultImage.configure({ allowBase64: true }),
+    VaultVideo,
     RecordingStyle,
     TextFormat,
     TaskList,
@@ -1288,13 +1499,29 @@ const editor = new Editor({
       const items = event.clipboardData?.items
       if (items) {
         for (const item of items) {
-          if (item.type.startsWith('image/')) {
-            const file = item.getAsFile()
+          if (item.type && item.type.startsWith('image/')) {
+            const file = item.getAsFile?.()
             if (!file) continue
             const reader = new FileReader()
             reader.onload = () => post({ type: 'paste-image', mime: item.type, dataUrl: reader.result })
             reader.readAsDataURL(file)
             return true
+          }
+          if (item.kind === 'file' || (item.type && item.type.startsWith('video/'))) {
+            const file = item.getAsFile?.()
+            if (file && isVideoFileCandidate(file, item.type)) {
+              event.preventDefault()
+              return forwardVideoFileToHost(file, item.type)
+            }
+          }
+        }
+      }
+      const clipFiles = event.clipboardData?.files
+      if (clipFiles && clipFiles.length > 0) {
+        for (const file of clipFiles) {
+          if (isVideoFileCandidate(file, file.type)) {
+            event.preventDefault()
+            return forwardVideoFileToHost(file, file.type)
           }
         }
       }
@@ -1302,6 +1529,13 @@ const editor = new Editor({
       if (editor.isActive('codeBlock')) return false
       const html = event.clipboardData?.getData('text/html') || ''
       const plain = event.clipboardData?.getData('text/plain') || ''
+      if (!html && !plain && (!items || items.length === 0)) {
+        // On Windows WebView2, copying a local video/image file in File Explorer
+        // and pressing Ctrl+V often yields an empty clipboardData; delegate to
+        // Flutter's native CF_HDROP clipboard reader.
+        post({ type: 'paste-clipboard-files' })
+        return false
+      }
       if (html && /<table\b/i.test(html)) {
         const sanitized = sanitizePastedHtmlTables(html)
         if (sanitized.changed) {
@@ -1369,6 +1603,19 @@ const editor = new Editor({
       return false
     },
     handleDOMEvents: {
+      drop(_view, event) {
+        const files = event.dataTransfer?.files
+        if (!files || files.length === 0) return false
+        for (const file of files) {
+          if (isVideoFileCandidate(file, file.type)) {
+            event.preventDefault()
+            event.stopPropagation()
+            forwardVideoFileToHost(file, file.type)
+            return true
+          }
+        }
+        return false
+      },
       click(view, event) {
         if (event.target !== view.dom || isComposingNow()) return false
         for (const table of view.dom.querySelectorAll(':scope > table, :scope > .tableWrapper > table')) {
@@ -1438,6 +1685,9 @@ const editor = new Editor({
   onSelectionUpdate: () => {
     if (isComposingNow()) {
       pendingStateAfterComposition = true
+      if (isTouchOrMobileContext() && (!editor.state.selection.empty || hasLiveDomSelectionInEditor())) {
+        scheduleTouchSelectionMenu(280)
+      }
       return
     }
     rememberFormatSelection()
@@ -2047,6 +2297,9 @@ function handleViewportResize() {
   if (!applyingResumeScroll) {
     lastObservedScrollY = y
   }
+  if (isTouchOrMobileContext() && (!editor.state.selection.empty || hasLiveDomSelectionInEditor())) {
+    scheduleTouchSelectionMenu(240, { hideCurrent: false })
+  }
 }
 
 function emitScroll() {
@@ -2107,6 +2360,9 @@ window.addEventListener('scroll', () => {
   lastObservedScrollY = y
   hideSelectionBubble()
   hideCommentTooltip()
+  if (isTouchOrMobileContext() && (!editor.state.selection.empty || hasLiveDomSelectionInEditor())) {
+    scheduleTouchSelectionMenu(240, { hideCurrent: false })
+  }
   if (Date.now() - lastViewportExpandAt <= 240) return
   if (scrollRaf !== null) return
   if (typeof window.requestAnimationFrame === 'function') {
@@ -2368,7 +2624,9 @@ window.recordingEditor = {
     } catch {
       lastCaretBookmark = null
     }
-    try { editor.commands.blur() } catch {}
+    // Blur synchronously instead of calling Tiptap's editor.commands.blur(),
+    // which schedules an uncancellable requestAnimationFrame that can blur
+    // and wipe a freshly created selection on the next frame.
     try { editor.view.dom.blur() } catch {}
     try {
       const active = document.activeElement
@@ -2800,6 +3058,32 @@ window.recordingEditor = {
     editor.view.dispatch(closeHistory(editor.state.tr))
     return inserted
   },
+  insertVideos(videos) {
+    if (!Array.isArray(videos) || !videos.length) return false
+    let selection
+    try { selection = (scanBookmark || editor.state.selection.getBookmark()).resolve(editor.state.doc) }
+    catch { return false }
+    let at = selection.to
+    const $at = editor.state.doc.resolve(at)
+    if ($at.depth > 1) at = $at.after(1)
+    const nodes = videos.map(({ src, vaultSrc, title }) => ({
+      type: 'video',
+      attrs: { src, vaultSrc, title: title || '' },
+    }))
+    editor.view.dispatch(closeHistory(editor.state.tr))
+    const inserted = editor.chain().insertContentAt(at, nodes).focus().run()
+    scanBookmark = null
+    editor.view.dispatch(closeHistory(editor.state.tr))
+    return inserted
+  },
+  removeVideo(at, vaultSrc) {
+    const node = editor.state.doc.nodeAt(at)
+    if (!node || node.type.name !== 'video' || (vaultSrc && node.attrs.vaultSrc !== vaultSrc)) return false
+    editor.view.dispatch(closeHistory(editor.state.tr))
+    const removed = editor.chain().deleteRange({ from: at, to: at + node.nodeSize }).run()
+    editor.view.dispatch(closeHistory(editor.state.tr))
+    return removed
+  },
   insertScanText(text, append = false) {
     if (!text) return false
     const lines = String(text).replace(/\r\n?/g, '\n').split('\n')
@@ -2881,7 +3165,9 @@ window.recordingEditor = {
     hideImageActionPopover()
     hideContextMenu()
     contextMenuBookmark = null
-    try { editor.commands.blur() } catch {}
+    // Blur synchronously instead of calling Tiptap's editor.commands.blur(),
+    // which schedules an uncancellable requestAnimationFrame that can blur
+    // and wipe a freshly created selection on the next frame.
     try { editor.view.dom.blur() } catch {}
     try {
       const active = document.activeElement
@@ -3286,7 +3572,7 @@ function handleEditorContextMenu(event) {
     return
   }
   const target = event.target
-  if (target?.closest?.('.recording-image-block, img[data-vault-src], .mini-map, .map-viewer')) {
+  if (target?.closest?.('.recording-image-block, .recording-video-block, img[data-vault-src], video[data-vault-src], .mini-map, .map-viewer')) {
     return
   }
   event.preventDefault()
@@ -3369,35 +3655,62 @@ if (editorHostEl) {
   editor.view.dom.addEventListener('contextmenu', handleEditorContextMenu)
 }
 
-window.addEventListener('pointerup', () => {
-  if (!pointerSelecting) return
+const onPointerEndOrCancel = (event) => {
+  if (isEventInsideContextMenu(event)) return
+  const wasSelecting = pointerSelecting
   pointerSelecting = false
+  if (isTouchOrMobileContext() && event?.pointerType !== 'mouse') {
+    const wasTouch = touchPointerActive
+    touchPointerActive = false
+    if (wasSelecting || wasTouch || !editor.state.selection.empty || hasLiveDomSelectionInEditor()) {
+      scheduleTouchSelectionMenu(220)
+    }
+    return
+  }
+  if (!wasSelecting) return
   if (isTouchOrMobileContext()) {
     scheduleTouchSelectionMenu(220)
   }
-})
+}
+window.addEventListener('pointerup', onPointerEndOrCancel, { passive: true, capture: true })
+window.addEventListener('pointercancel', onPointerEndOrCancel, { passive: true, capture: true })
 
 document.addEventListener('touchstart', (event) => {
-  const menuEl = document.getElementById('recording-context-menu')
-  if (menuEl && menuEl.contains(event.target)) return
+  if (isEventInsideContextMenu(event)) return
   touchPointerActive = true
+  lastTouchActivityAt = Date.now()
   cancelTouchSelectionMenu()
   if (isTouchOrMobileContext()) hideContextMenu()
 }, { passive: true, capture: true })
 
-const onTouchEndOrCancel = () => {
-  if (!touchPointerActive) return
+document.addEventListener('touchmove', (event) => {
+  if (isEventInsideContextMenu(event)) return
+  if (touchPointerActive) {
+    lastTouchActivityAt = Date.now()
+  }
+}, { passive: true, capture: true })
+
+const onTouchEndOrCancel = (event) => {
+  if (isEventInsideContextMenu(event)) return
+  if (event?.touches && event.touches.length > 0) {
+    lastTouchActivityAt = Date.now()
+    return
+  }
+  if (!touchPointerActive && !pointerSelecting) return
   touchPointerActive = false
+  pointerSelecting = false
   if (isTouchOrMobileContext()) {
-    scheduleTouchSelectionMenu(240)
+    scheduleTouchSelectionMenu(220)
   }
 }
-window.addEventListener('touchend', onTouchEndOrCancel, { passive: true })
-window.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true })
+document.addEventListener('touchend', onTouchEndOrCancel, { passive: true, capture: true })
+document.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true, capture: true })
+window.addEventListener('touchend', onTouchEndOrCancel, { passive: true, capture: true })
+window.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true, capture: true })
 
 document.addEventListener('selectionchange', () => {
   if (!isTouchOrMobileContext()) return
-  if (isComposingNow()) return
+  if (isComposingNow() && editor.state.selection.empty && !hasLiveDomSelectionInEditor()) return
   scheduleTouchSelectionMenu(280)
 })
 
@@ -3511,6 +3824,7 @@ if (hoverTargetEl) {
 
 window.addEventListener('blur', () => {
   pointerSelecting = false
+  touchPointerActive = false
   if (domComposing) {
     domComposing = false
     emitComposingState(false)
@@ -3544,6 +3858,9 @@ function finishComposition() {
   }
   pendingStateAfterComposition = false
   rememberFormatSelection()
+  if (isTouchOrMobileContext() && (!editor.state.selection.empty || hasLiveDomSelectionInEditor())) {
+    scheduleTouchSelectionMenu(220)
+  }
   postStateIfChanged({ force: true })
 }
 

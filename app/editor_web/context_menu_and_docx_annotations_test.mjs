@@ -280,5 +280,107 @@ const assetHtml = readFileSync(new URL('../assets/editor/index.html', import.met
 assert.equal(assetHtml, srcHtml, 'assets/editor/index.html must match editor_web/index.html byte-for-byte')
 assert.ok(srcHtml.includes('id="recording-context-menu"'), 'index.html must declare #recording-context-menu')
 
-console.log('PASS: PN-BUG-030 DOCX sidecar annotation hydration/disambiguation/zero-dirty, prefix/suffix anchors, custom right-click menu (annotate/translate/cut/copy/paste/select-all) & image menu isolation')
+// PN-BUG-038: Mobile multi-character handle drag must NOT lose the selection pill
+// even when Android native teardrop handles swallow touchend/touchcancel,
+// trigger transient IME composition/resize/scroll events, or flicker focus.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function verifyMobileDragSelectionPill() {
+  let mockRect = { top: 120, bottom: 144, left: 24, right: 84, width: 60, height: 24 }
+  window.Range.prototype.getClientRects = () => [mockRect]
+  window.Range.prototype.getBoundingClientRect = () => mockRect
+
+  api.setContextMenuEnabled(false)
+  api.setHtml('<p>红线测试文本内容</p>')
+  view.focus()
+
+  // Step 1: Initial single-char selection shows pill menu above selection
+  select(2, 3) // '线'
+  assert.equal(api.openTouchSelectionMenuNow(), true, 'Initial single-char selection should open pill menu')
+  assert.equal(menuEl.hidden, false, 'Initial single-char pill must be visible')
+  assert.equal(menuEl.dataset.layout, 'pill')
+
+  // Step 2: Simulate dragging Android native teardrop handle across multiple chars ('红线测试'):
+  // touchstart fires, native TouchSelectionController swallows touchend/touchcancel,
+  // and selectionchange fires as selection expands.
+  window.document.dispatchEvent(new window.Event('touchstart', { bubbles: true }))
+  assert.equal(menuEl.hidden, true, 'Pill must hide immediately while user starts dragging handle')
+  select(1, 3) // '红线'
+  mockRect = { top: 120, bottom: 144, left: 16, right: 112, width: 96, height: 24 }
+  window.document.dispatchEvent(new window.Event('selectionchange'))
+  await sleep(110)
+  assert.equal(menuEl.hidden, true, 'Pill should stay hidden during active drag debounce')
+  select(1, 5) // '红线测试'
+  mockRect = { top: 120, bottom: 144, left: 16, right: 168, width: 152, height: 24 }
+  window.document.dispatchEvent(new window.Event('selectionchange'))
+
+  // After user lifts finger off native handle (no touchend delivered), debounce restores pill
+  await sleep(380)
+  assert.equal(menuEl.hidden, false, 'PN-BUG-038: Pill MUST reappear after dragging to select multiple characters even without touchend')
+  assert.equal(menuEl.dataset.layout, 'pill')
+  messages.length = 0
+  window.document.execCommand = () => false
+  menuEl.querySelector('[data-action="copy"]').click()
+  assert.ok(
+    messages.some((m) => m.type === 'clipboard-copy' && m.text === '红线测试'),
+    'Restored pill action must operate on the newly expanded multi-character selection',
+  )
+
+  // Step 3: Active touchmove suppresses premature popup, then pointercancel restores pill cleanly
+  view.focus()
+  select(1, 5)
+  assert.equal(api.openTouchSelectionMenuNow(), true)
+  window.document.dispatchEvent(new window.Event('touchstart', { bubbles: true }))
+  select(1, 7) // '红线测试文本'
+  window.document.dispatchEvent(new window.Event('selectionchange'))
+  await sleep(140)
+  window.document.dispatchEvent(new window.Event('touchmove', { bubbles: true }))
+  await sleep(140)
+  window.document.dispatchEvent(new window.Event('pointercancel', { bubbles: true }))
+  await sleep(290)
+  assert.equal(menuEl.hidden, false, 'PN-BUG-038: pointercancel must reset touch state and restore pill')
+
+  // Step 4: Resize (e.g. IME candidate bar height switch) hides pill then restores once settled
+  window.dispatchEvent(new window.Event('resize'))
+  assert.equal(menuEl.hidden, true, 'Resize should temporarily hide stale pill position')
+  await sleep(300)
+  assert.equal(menuEl.hidden, false, 'PN-BUG-038: Pill must restore after viewport/IME resize with active selection')
+
+  // Step 5: Selection scrolled completely off-screen must NOT float an orphaned pill
+  mockRect = { top: -80, bottom: -56, left: 16, right: 168, width: 152, height: 24 }
+  window.dispatchEvent(new window.Event('scroll'))
+  await sleep(300)
+  assert.equal(menuEl.hidden, true, 'Off-screen selection must keep pill hidden after scroll')
+
+  // Bring selection back into viewport and confirm IME composing residual still restores multi-char selection
+  mockRect = { top: 140, bottom: 164, left: 16, right: 168, width: 152, height: 24 }
+  window.document.dispatchEvent(new window.Event('compositionstart', { bubbles: true }))
+  select(1, 6)
+  window.document.dispatchEvent(new window.Event('selectionchange'))
+  await sleep(350)
+  assert.equal(menuEl.hidden, false, 'PN-BUG-038: Non-empty multi-char touch selection must restore pill even if IME left composing active')
+  window.document.dispatchEvent(new window.Event('compositionend', { bubbles: true }))
+  await sleep(280)
+  assert.equal(menuEl.hidden, false, 'Pill remains visible after compositionend with active selection')
+
+  // Step 6: dismissSelectionChrome clears selection and must NOT spuriously reopen pill
+  api.dismissSelectionChrome()
+  await sleep(360)
+  assert.equal(menuEl.hidden, true, 'dismissSelectionChrome must keep pill closed')
+
+  // Step 7: Desktop right-click vertical menu still closes on resize and does NOT auto-reopen
+  api.setContextMenuEnabled(true)
+  view.focus()
+  select(1, 5)
+  hostEl.dispatchEvent(new window.MouseEvent('contextmenu', { clientX: 120, clientY: 80, bubbles: true, cancelable: true }))
+  assert.equal(menuEl.hidden, false)
+  assert.equal(menuEl.dataset.layout, 'vertical')
+  window.dispatchEvent(new window.Event('resize'))
+  await sleep(320)
+  assert.equal(menuEl.hidden, true, 'Desktop vertical context menu must stay closed after resize')
+}
+
+await verifyMobileDragSelectionPill()
+
+console.log('PASS: PN-BUG-030 & PN-BUG-038 DOCX sidecar annotations, custom right-click menu & mobile multi-char handle-drag pill stability')
 dom.window.close()

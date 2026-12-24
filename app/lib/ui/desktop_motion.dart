@@ -9,8 +9,9 @@ import '../theme/glass_surface.dart';
 /// Curves with gentle overshoot are used exclusively for transform / layout
 /// motion. Opacity and color/shadow decorations always stay within `[0, 1]`.
 abstract final class DesktopMotion {
-  /// Strictly zero-overshoot deceleration for crisp, butter-smooth sidebar gliding.
-  static const Curve springSidebar = Cubic(0.22, 1.0, 0.36, 1.0);
+  // Spread the travel across the flight. The old curve consumed most of the
+  // width in the first few frames, especially on 60 Hz displays.
+  static const Curve springSidebar = Cubic(0.26, 0.12, 0.24, 1.0);
 
   /// Restrained micro-spring curve for content switches, drawers and collapses.
   static const Curve springElastic = Cubic(0.22, 1.04, 0.36, 1.0);
@@ -24,8 +25,8 @@ abstract final class DesktopMotion {
   /// Snappy exit easing.
   static const Curve exit = Curves.easeInCubic;
 
-  static const Duration sidebarDuration = Duration(milliseconds: 195);
-  static const Duration collapseDuration = Duration(milliseconds: 220);
+  static const Duration sidebarDuration = Duration(milliseconds: 235);
+  static const Duration collapseDuration = Duration(milliseconds: 200);
   static const Duration collapseReverseDuration = Duration(milliseconds: 175);
   static const Duration contentSwitchDuration = Duration(milliseconds: 210);
   static const Duration dialogDuration = Duration(milliseconds: 220);
@@ -321,7 +322,6 @@ class _DesktopCollapseState extends State<DesktopCollapse>
   late final AnimationController _controller;
   late final Animation<double> _sizeAnim;
   late final Animation<double> _fadeAnim;
-  late final Animation<Offset> _slideAnim;
   late bool _mountedChild;
 
   @override
@@ -337,22 +337,12 @@ class _DesktopCollapseState extends State<DesktopCollapse>
     _sizeAnim = CurvedAnimation(
       parent: _controller,
       curve: DesktopMotion.springSidebar,
-      reverseCurve: DesktopMotion.exit,
+      reverseCurve: Curves.easeInOutCubic,
     );
     _fadeAnim = CurvedAnimation(
       parent: _controller,
       curve: const Interval(0.08, 1.0, curve: DesktopMotion.smooth),
       reverseCurve: DesktopMotion.exit,
-    );
-    _slideAnim = Tween<Offset>(
-      begin: const Offset(0, -0.06),
-      end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: DesktopMotion.springElastic,
-        reverseCurve: DesktopMotion.exit,
-      ),
     );
     _controller.addStatusListener(_handleStatus);
   }
@@ -390,16 +380,14 @@ class _DesktopCollapseState extends State<DesktopCollapse>
   @override
   Widget build(BuildContext context) {
     if (!_mountedChild) return const SizedBox.shrink();
-    return ClipRect(
+    return IgnorePointer(
+      ignoring: !widget.open,
       child: SizeTransition(
         sizeFactor: _sizeAnim,
         alignment: Alignment.topCenter,
         child: FadeTransition(
           opacity: _fadeAnim,
-          child: SlideTransition(
-            position: _slideAnim,
-            child: widget.child,
-          ),
+          child: RepaintBoundary(child: widget.child),
         ),
       ),
     );
@@ -455,29 +443,15 @@ class _DesktopSpringPageSwitchState extends State<DesktopSpringPageSwitch>
 
   @override
   Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          final t = _controller.value;
-          if ((t - 1.0).abs() < 0.001) return child!;
-          final opacity = (0.82 + 0.18 * t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-          final dy = (1.0 - t).clamp(-0.04, 1.0) * 4.0;
-          final scale = (0.995 + 0.005 * t).clamp(0.99, 1.003);
-          return Opacity(
-            opacity: opacity,
-            child: Transform.translate(
-              offset: Offset(0, dy),
-              child: Transform.scale(
-                scale: scale,
-                alignment: Alignment.topCenter,
-                child: child,
-              ),
-            ),
-          );
-        },
-        child: widget.child,
-      ),
+    // Keep the viewport, focus and scroll controllers mounted at both ends.
+    // Only the offset changes. Fading a whole list also faded its glass panel.
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final dy = (1.0 - _controller.value).clamp(-0.04, 1.0) * 5.0;
+        return Transform.translate(offset: Offset(0, dy), child: child);
+      },
+      child: RepaintBoundary(child: widget.child),
     );
   }
 }

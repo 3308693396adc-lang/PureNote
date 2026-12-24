@@ -79,6 +79,7 @@ class AppSettings {
     this.pureCloudSyncRoot = '/gdrive/Pure Series/PureNote',
     this.booksViewMode = 'grid',
     this.librarySortMode = 'manual',
+    this.desktopSidebarWidth,
     this.autoCheckUpdates = true,
     this.skippedUpdateVersion = '',
     this.lastUpdateCheckMs = 0,
@@ -188,6 +189,7 @@ class AppSettings {
   String pureCloudSyncRoot;
   String booksViewMode;
   String librarySortMode;
+  double? desktopSidebarWidth;
   bool autoCheckUpdates;
   String skippedUpdateVersion;
   int lastUpdateCheckMs;
@@ -485,6 +487,9 @@ class AppSettings {
       validLibrarySortModes,
       'manual',
     ),
+    desktopSidebarWidth: json['desktopSidebarWidth'] is num
+        ? (json['desktopSidebarWidth'] as num).toDouble().clamp(180.0, 380.0)
+        : null,
     autoCheckUpdates: _boolValue(json['autoCheckUpdates'], true),
     skippedUpdateVersion: _trimmedString(json['skippedUpdateVersion']),
     lastUpdateCheckMs: json['lastUpdateCheckMs'] is int
@@ -595,6 +600,8 @@ class AppSettings {
       validLibrarySortModes,
       'manual',
     ),
+    if (desktopSidebarWidth != null)
+      'desktopSidebarWidth': desktopSidebarWidth!.clamp(180.0, 380.0),
     'autoCheckUpdates': autoCheckUpdates,
     'skippedUpdateVersion': skippedUpdateVersion.trim(),
     'lastUpdateCheckMs': lastUpdateCheckMs,

@@ -23,6 +23,26 @@ import '../vault/vault_fs.dart';
 import '../vault/vault_repository.dart';
 import '../l10n/app_text.dart';
 
+/// Most recently opened (or newest modified) record inside a book or any of its
+/// descendant sub-books, used to render Apple Journal style live book covers.
+@immutable
+class BookRecentRecord {
+  const BookRecentRecord({
+    required this.item,
+    required this.time,
+    required this.fromOpenHistory,
+  });
+
+  final LibraryItem item;
+  final DateTime time;
+  final bool fromOpenHistory;
+
+  String get signature =>
+      '${item.readingKey}:${item.path}:${item.title}:${item.entry?.coverImage ?? ''}:'
+      '${item.entry?.preview.length ?? item.mindMap?.nodeCount ?? 0}:'
+      '${time.microsecondsSinceEpoch}:$fromOpenHistory';
+}
+
 class LibraryController extends ChangeNotifier {
   LibraryController(
     this.repo, {
@@ -50,10 +70,14 @@ class LibraryController extends ChangeNotifier {
   List<NotebookInfo> allBooks = [];
   List<LibraryItem> items = [];
   Map<String, int> _childBookCounts = const {};
+  Map<String, BookRecentRecord> _recentByBook = const {};
   bool _mindMapLoaded = false;
   int? _mindMapChangeToken;
   bool _disposed = false;
   int _epoch = 0;
+  // Loading a book can wait on a file move or reading history. A later
+  // navigation must win even if it completes synchronously from the cache.
+  int _navigation = 0;
   String sortMode = 'manual';
 
   bool get _mindMapCacheFresh =>
@@ -71,6 +95,84 @@ class LibraryController extends ChangeNotifier {
   }
 
   int childBookCountOf(String bookPath) => _childBookCounts[bookPath] ?? 0;
+
+  /// O(1) lookup of the most recently opened (or newest modified) record inside
+  /// [bookPath] or any of its descendant sub-books.
+  BookRecentRecord? recentRecordForBook(String bookPath) {
+    final clean = normalizeVaultRelative(bookPath);
+    if (clean.isEmpty) return null;
+    return _recentByBook[clean];
+  }
+
+  static bool _isPreferredBookRecord(
+    BookRecentRecord candidate,
+    BookRecentRecord? current,
+  ) {
+    if (current == null) return true;
+    if (candidate.fromOpenHistory != current.fromOpenHistory) {
+      return candidate.fromOpenHistory;
+    }
+    final byTime = candidate.time.microsecondsSinceEpoch.compareTo(
+      current.time.microsecondsSinceEpoch,
+    );
+    if (byTime != 0) return byTime > 0;
+    return candidate.item.path.compareTo(current.item.path) < 0;
+  }
+
+  bool _rebuildBookRecentCache() {
+    final next = <String, BookRecentRecord>{};
+    final bookIdToPath = <String, String>{
+      for (final book in allBooks)
+        if (book.id.isNotEmpty) book.id: normalizeVaultRelative(book.name),
+    };
+
+    void consider(String rawBookPath, LibraryItem item) {
+      final clean = normalizeVaultRelative(rawBookPath);
+      if (clean.isEmpty) return;
+      final openedUs = _reading.openedTimeOf(item);
+      final record = BookRecentRecord(
+        item: item,
+        time: DateTime.fromMicrosecondsSinceEpoch(
+          openedUs ?? _reading.timeOf(item),
+        ),
+        fromOpenHistory: openedUs != null,
+      );
+      var cursor = clean;
+      while (cursor.isNotEmpty) {
+        if (_isPreferredBookRecord(record, next[cursor])) {
+          next[cursor] = record;
+        }
+        cursor = libraryParent(cursor);
+      }
+    }
+
+    for (final entry in repo.indexedEntries) {
+      if (entry.notebook.isNotEmpty) {
+        consider(entry.notebook, LibraryItem.note(entry));
+      }
+    }
+    for (final doc in allMindMaps) {
+      if (doc.isTrashed) continue;
+      final resolvedPath =
+          (doc.bookId.isNotEmpty ? bookIdToPath[doc.bookId] : null) ??
+          doc.bookPath;
+      if (resolvedPath.isNotEmpty) {
+        consider(resolvedPath, LibraryItem.map(doc));
+      }
+    }
+
+    var changed = next.length != _recentByBook.length;
+    if (!changed) {
+      for (final entry in next.entries) {
+        if (_recentByBook[entry.key]?.signature != entry.value.signature) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    _recentByBook = next;
+    return changed;
+  }
 
   List<MindMapDocument> _mindMapsForBook(String bookPath, {String? bookId}) {
     final normalized = normalizeVaultRelative(bookPath);
@@ -136,6 +238,7 @@ class LibraryController extends ChangeNotifier {
       }
     }
     _rebuildItems();
+    _rebuildBookRecentCache();
   }
 
   List<LibraryItem> _orderedSiblings(String parent, List<LibraryItem> files, List<MindMapDocument> maps) {
@@ -271,6 +374,7 @@ class LibraryController extends ChangeNotifier {
       }
       if (_disposed || epoch != _epoch) return;
       _rebuildItems();
+      _rebuildBookRecentCache();
       error = null;
       loading = false;
       notifyListeners();
@@ -279,7 +383,7 @@ class LibraryController extends ChangeNotifier {
           unawaited(_loadMindMapsDeferred(epoch, currentRepo));
         }
         if (!_reading.isLoaded) {
-          unawaited(_reading.load().catchError((Object _) {}));
+          unawaited(_loadReadingDeferred(epoch, currentRepo));
         }
         unawaited(calendar.refresh());
         if (repo.loadedFromDisk) unawaited(refreshExternal());
@@ -300,9 +404,22 @@ class LibraryController extends ChangeNotifier {
       allMindMaps = mindSnap.maps;
       _mindMapLoaded = true;
       _mindMapChangeToken = VaultChanges.read(repo.fs);
+      _rebuildBookRecentCache();
       notifyListeners();
     } catch (_) {
       // Non-fatal: mind maps will reload on next book entry or refresh.
+    }
+  }
+
+  Future<void> _loadReadingDeferred(int epoch, VaultRepository currentRepo) async {
+    try {
+      await _reading.load();
+      if (_disposed || repo != currentRepo || epoch != _epoch) return;
+      if (_rebuildBookRecentCache()) {
+        notifyListeners();
+      }
+    } catch (_) {
+      // Non-fatal: reading order falls back to modification timestamps.
     }
   }
 
@@ -374,6 +491,7 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> showAll() => openBook('');
   Future<void> setSection(String nextSection) async {
+    final request = ++_navigation;
     if (!loading &&
         !repo.hasPendingMoves &&
         repo.isIndexWarm &&
@@ -389,6 +507,7 @@ class LibraryController extends ChangeNotifier {
       return;
     }
     await repo.settleMoves();
+    if (_disposed || request != _navigation) return;
     notebook = null;
     section = nextSection;
     query = '';
@@ -410,10 +529,16 @@ class LibraryController extends ChangeNotifier {
 
   void markEntryOpenedInMemory(EntryInfo entry) {
     _reading.markOpenedInMemory(LibraryItem.note(entry));
+    if (_rebuildBookRecentCache() && !_disposed) {
+      notifyListeners();
+    }
   }
 
   void markMindMapOpenedInMemory(MindMapDocument doc) {
     _reading.markOpenedInMemory(LibraryItem.map(doc));
+    if (_rebuildBookRecentCache() && !_disposed) {
+      notifyListeners();
+    }
   }
 
   Future<void> recordMapOpened(MindMapDocument doc) async {
@@ -464,6 +589,9 @@ class LibraryController extends ChangeNotifier {
       // read. Preserve its existing shelf order without writing reading history.
       if (!opened.isBook || (maps.isNotEmpty && index > 0)) {
         await _reading.remember(siblings, opened: opened.isBook ? null : opened);
+        if (!opened.isBook && _rebuildBookRecentCache() && !_disposed) {
+          notifyListeners();
+        }
       }
       if (index > 0 && map == null) {
         final mindMapsStillFresh = _mindMapCacheFresh;
@@ -478,6 +606,7 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> openBook(String path) async {
+    final request = ++_navigation;
     final shouldRecord =
         path.isNotEmpty && !(notebook ?? '').startsWith('$path/');
     if (!loading &&
@@ -501,8 +630,10 @@ class LibraryController extends ChangeNotifier {
       return;
     }
     await repo.settleMoves();
+    if (_disposed || request != _navigation) return;
     if (shouldRecord) {
       await recordOpened(path);
+      if (_disposed || request != _navigation) return;
     }
     notebook = path.isEmpty ? null : path;
     section = path.isEmpty ? 'all' : 'notebook';
@@ -808,12 +939,14 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> useTree(VaultFs fs) async {
+    _navigation++;
     repo = VaultRepository(fs);
     _reading = LibraryReadingOrder(fs);
     calendar.useVault(fs);
     allMindMaps = const [];
     currentMindMaps = const [];
     _childBookCounts = const {};
+    _recentByBook = const {};
     _mindMapLoaded = false;
     _mindMapChangeToken = null;
     notebook = null;
