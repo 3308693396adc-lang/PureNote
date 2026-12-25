@@ -76,6 +76,16 @@ jobs:
         with:
           go-version-file: native/tsnet_bridge/go.mod
           cache-dependency-path: native/tsnet_bridge/go.sum
+      - name: Setup Inno Setup 7
+        run: |
+          winget install --id JRSoftware.InnoSetup.7 -e --silent --accept-source-agreements --accept-package-agreements
+          $iscc = @(
+            "C:\Program Files\Inno Setup 7\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "Inno Setup 7 ISCC.exe not found after winget install" }
+          echo "PURENOTE_ISCC=$iscc" >> $env:GITHUB_ENV
       - name: Python release guard tests
         run: python -m unittest discover -s tool -p "test_*.py"
       - name: Install editor dependencies
