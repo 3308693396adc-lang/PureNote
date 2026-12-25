@@ -369,7 +369,9 @@ void main() {
         await waitAsyncIdle(
           tester,
           maxTicks: 320,
-          until: () => library.items.isEmpty,
+          until: () =>
+              !library.items.any((item) => item.title == '正式方案纪要') &&
+              find.text('正式方案纪要').evaluate().isEmpty,
         );
 
         // Quick Notes tab is now empty; Book '架构手记' contains the moved note intact

@@ -117,10 +117,16 @@ class CodexJsonlParser implements CliStreamLineParser {
       if (usageMap is Map) {
         final prompt = (usageMap['input_tokens'] as num?)?.toInt() ?? 0;
         final comp = (usageMap['output_tokens'] as num?)?.toInt() ?? 0;
+        final cached =
+            (usageMap['cached_input_tokens'] as num?)?.toInt() ??
+            (usageMap['cache_read_tokens'] as num?)?.toInt() ??
+            0;
         usage = {
           'input': prompt,
           'output': comp,
           'total': prompt + comp,
+          'cached': cached,
+          'contextTokens': prompt,
         };
       }
       _emittedDone = true;
@@ -174,6 +180,28 @@ class CodexJsonlParser implements CliStreamLineParser {
 class AgyStreamJsonParser implements CliStreamLineParser {
   bool _emittedAnyContent = false;
   bool _emittedDone = false;
+  String? _conversationId;
+  int _lastTurnContextTokens = 0;
+  int _lastTurnCachedTokens = 0;
+
+  /// Latest AGY conversation ID captured from `init` / `step_update` / `result`,
+  /// enabling `--resume <conversationId>` prompt-cache hits on subsequent turns.
+  String? get conversationId => _conversationId;
+
+  static void _extractUsageFields(
+    Map<dynamic, dynamic> u,
+    void Function(int input, int output, int total, int cached) onParsed,
+  ) {
+    final prompt = (u['input_tokens'] as num?)?.toInt() ?? 0;
+    final comp = (u['output_tokens'] as num?)?.toInt() ?? 0;
+    final cached =
+        (u['cache_read_tokens'] as num?)?.toInt() ??
+        (u['cached_input_tokens'] as num?)?.toInt() ??
+        (u['cache_read_input_tokens'] as num?)?.toInt() ??
+        0;
+    final total = (u['total_tokens'] as num?)?.toInt() ?? (prompt + comp);
+    onParsed(prompt, comp, total, cached);
+  }
 
   @override
   CliParsedLineResult parseLine(String rawLine) {
@@ -189,9 +217,27 @@ class AgyStreamJsonParser implements CliStreamLineParser {
       return CliParsedLineResult.empty;
     }
 
+    final topConvId = '${obj['conversation_id'] ?? ''}'.trim();
+    if (topConvId.isNotEmpty) {
+      _conversationId = topConvId;
+    }
+
     final event = '${obj['event'] ?? ''}'.trim();
     if (event == 'step_update' && obj['step_update'] is Map) {
       final su = Map<String, dynamic>.from(obj['step_update'] as Map);
+      final suConvId = '${su['conversation_id'] ?? ''}'.trim();
+      if (suConvId.isNotEmpty) _conversationId = suConvId;
+
+      if (su['usage'] is Map) {
+        _extractUsageFields(su['usage'] as Map, (inp, out, tot, cached) {
+          // On resumed turns, AGY reports uncached `input_tokens` + `cache_read_tokens`
+          // for the active step; total active context equals their sum.
+          final stepCtx = inp + cached;
+          if (stepCtx > 0) _lastTurnContextTokens = stepCtx;
+          if (cached > 0) _lastTurnCachedTokens = cached;
+        });
+      }
+
       final stepType = '${su['step_type'] ?? ''}'.trim().toLowerCase();
       final textDelta = '${su['text_delta'] ?? ''}';
       final thoughtDelta = '${su['thought_delta'] ?? su['thinking_delta'] ?? ''}';
@@ -221,6 +267,8 @@ class AgyStreamJsonParser implements CliStreamLineParser {
 
     if (event == 'result' && obj['result'] is Map) {
       final res = Map<String, dynamic>.from(obj['result'] as Map);
+      final resConvId = '${res['conversation_id'] ?? ''}'.trim();
+      if (resConvId.isNotEmpty) _conversationId = resConvId;
       final status = '${res['status'] ?? ''}'.trim().toUpperCase();
       if (status == 'ERROR' || status == 'FAILED') {
         final err = '${res['error'] ?? 'AGY 执行失败'}'.trim();
@@ -236,15 +284,23 @@ class AgyStreamJsonParser implements CliStreamLineParser {
       }
       Map<String, dynamic>? usage;
       if (res['usage'] is Map) {
-        final u = res['usage'] as Map;
-        final prompt = (u['input_tokens'] as num?)?.toInt() ?? 0;
-        final comp = (u['output_tokens'] as num?)?.toInt() ?? 0;
-        final total = (u['total_tokens'] as num?)?.toInt() ?? (prompt + comp);
-        usage = {
-          'input': prompt,
-          'output': comp,
-          'total': total,
-        };
+        _extractUsageFields(res['usage'] as Map, (inp, out, tot, cached) {
+          final effectiveContext = _lastTurnContextTokens > 0
+              ? _lastTurnContextTokens
+              : (inp >= cached ? inp : inp + cached);
+          final rawCached =
+              _lastTurnCachedTokens > 0 ? _lastTurnCachedTokens : cached;
+          final effectiveCached = effectiveContext > 0
+              ? rawCached.clamp(0, effectiveContext)
+              : rawCached;
+          usage = {
+            'input': effectiveContext > 0 ? effectiveContext : inp,
+            'output': out,
+            'total': (effectiveContext > 0 ? effectiveContext : inp) + out,
+            'cached': effectiveCached,
+            'contextTokens': effectiveContext > 0 ? effectiveContext : inp,
+          };
+        });
       }
       _emittedDone = true;
       deltas.add(ChatDelta(done: true, finishReason: 'stop', usage: usage));

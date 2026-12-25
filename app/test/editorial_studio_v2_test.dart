@@ -1838,19 +1838,25 @@ print(max_hr)
         expect(copiedClipboard, contains('max_hr = 220 - age'));
         expect(find.text('已复制'), findsOneWidget);
 
-        // Defect B: User prompt card uses warm light linen stationery color (high luminance, crisp contrast, never muddy #B37B4E)
-        final promptContainer = tester.widget<Container>(
-          find.byKey(const ValueKey('ai-editorial-prompt')),
+        // Defect B: ChatGPT-style right-aligned soft user bubble keeps high luminance & crisp ink contrast without cluttered 'You' header
+        final userBubbleFinder = find.byKey(
+          const ValueKey('ai-user-bubble-turn_user_1'),
         );
+        expect(userBubbleFinder, findsOneWidget);
+        final promptContainer = tester.widget<Container>(userBubbleFinder);
         final promptDeco = promptContainer.decoration! as BoxDecoration;
         final bgColor = promptDeco.color!;
         final bgLum = bgColor.computeLuminance();
         expect(bgLum, greaterThan(0.70));
 
-        final youText = tester.widget<Text>(find.text('你'));
-        final youLum = youText.style!.color!.computeLuminance();
-        final youContrast = (bgLum + 0.05) / (youLum + 0.05);
-        expect(youContrast, greaterThanOrEqualTo(4.5));
+        final userBubbleRect = tester.getRect(userBubbleFinder);
+        expect(userBubbleRect.right, closeTo(inputRect.right, 1.0));
+        expect(userBubbleRect.left, greaterThan(responseRect.left));
+        expect(find.text('你'), findsNothing);
+
+        final inkLum = PaperPalette.light.ink.computeLuminance();
+        final inkContrast = (bgLum + 0.05) / (inkLum + 0.05);
+        expect(inkContrast, greaterThanOrEqualTo(4.5));
 
         // Compact-height window (height < 520) keeps prompt, response & input pod left/right edges aligned
         await setViewport(tester, const Size(1024, 460));

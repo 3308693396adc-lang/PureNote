@@ -18,7 +18,7 @@ import '../ai/phone_agent_bridge.dart';
 import '../ai/sse.dart';
 import '../ai/ai_usage.dart';
 import 'ai_brand_icon.dart';
-import 'ai_usage_badge.dart';
+import 'ai_context_quota_pill.dart';
 import 'compact_more_menu.dart';
 import 'llm_model_switcher.dart';
 import '../ai/ai_preferences.dart';
@@ -313,6 +313,9 @@ class AiPanelState extends State<AiPanel> {
   List<Map<String, dynamic>> _savedChats = const [];
   List<ScopedChatEntry> _otherScopeChats = const [];
   int _skippedChatCount = 0;
+  bool _batchDeleteMode = false;
+  final Set<String> _selectedChatKeys = {};
+  DateTime? _lastQuotaRefreshAt;
   VaultFs? _boundFs;
   bool _boundRetainChats = true;
   int _restoreToken = 0;
@@ -347,7 +350,196 @@ class AiPanelState extends State<AiPanel> {
     if (project == null) {
       return uiLabel(context, AppText.generalChat);
     }
-    return '${project.title} / ${_localizedScopeTitle(context)}';
+    if (_scope is FolderChatScope) {
+      return '${project.title} / ${_localizedScopeTitle(context)}';
+    }
+    return project.title;
+  }
+
+  ({int contextTokens, int cachedTokens}) _latestContextAndCacheUsage() {
+    for (var i = _turns.length - 1; i >= 0; i--) {
+      final raw = _turns[i].extra['aiUsage'];
+      final usage = AiUsage.fromJson(raw);
+      if (usage != null && (usage.input > 0 || usage.cached > 0)) {
+        return (contextTokens: usage.input, cachedTokens: usage.cached);
+      }
+    }
+    return (contextTokens: 0, cachedTokens: 0);
+  }
+
+  void _maybeRefreshActiveAgentQuota(ResolvedLlmModel? resolved) {
+    if (resolved == null || !resolved.isAgent) return;
+    final now = DateTime.now();
+    if (_lastQuotaRefreshAt != null &&
+        now.difference(_lastQuotaRefreshAt!) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastQuotaRefreshAt = now;
+    if (resolved.isRemoteAgent && resolved.remoteNodeId.isNotEmpty) {
+      unawaited(
+        widget.host.agentAccounts
+            .refreshRemoteNode(resolved.remoteNodeId)
+            .catchError((Object _) => null),
+      );
+    } else if (resolved.accountId.isNotEmpty) {
+      unawaited(
+        widget.host.agentAccounts
+            .refreshLocalAccount(resolved.accountId)
+            .catchError((Object _) => null),
+      );
+    }
+  }
+
+  static String _batchChatKey(ChatScope scope, String id) => '${scope.key}::$id';
+
+  List<({ChatScope scope, String id, bool isGeneral})> _allManageableChats() {
+    final out = <({ChatScope scope, String id, bool isGeneral})>[];
+    for (final chat in _savedChats) {
+      final id = '${chat['id'] ?? ''}'.trim();
+      if (id.isNotEmpty) {
+        out.add((scope: _scope, id: id, isGeneral: _scope is LegacyChatScope));
+      }
+    }
+    for (final entry in _otherScopeChats) {
+      if (entry.id.isNotEmpty) {
+        out.add((
+          scope: entry.scope,
+          id: entry.id,
+          isGeneral: entry.scope is LegacyChatScope,
+        ));
+      }
+    }
+    return out;
+  }
+
+  void _toggleBatchDeleteMode() {
+    setState(() {
+      _batchDeleteMode = !_batchDeleteMode;
+      _selectedChatKeys.clear();
+    });
+  }
+
+  void _selectAllManageableChats({bool generalOnly = false}) {
+    final all = _allManageableChats();
+    final targets = generalOnly
+        ? all.where((e) => e.isGeneral).toList()
+        : all;
+    setState(() {
+      final keys = {for (final e in targets) _batchChatKey(e.scope, e.id)};
+      final alreadyAll =
+          keys.isNotEmpty && keys.every(_selectedChatKeys.contains);
+      if (alreadyAll) {
+        _selectedChatKeys.removeAll(keys);
+      } else {
+        _selectedChatKeys.addAll(keys);
+      }
+    });
+  }
+
+  Future<void> _batchDeleteSelectedChats() async {
+    if (_selectedChatKeys.isEmpty || _busySending) return;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final count = _selectedChatKeys.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(zh ? '批量删除 $count 条对话？' : 'Delete $count chats?'),
+        content: Text(
+          zh
+              ? '所选对话将移入记录库回收站，稍后可在回收站恢复。'
+              : 'Selected chats will be moved to the vault Trash.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(zh ? '删除 ($count)' : 'Delete ($count)'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final targets = _allManageableChats()
+        .where((e) => _selectedChatKeys.contains(_batchChatKey(e.scope, e.id)))
+        .toList(growable: false);
+    if (targets.isEmpty) return;
+
+    try {
+      _chatSaveTimer?.cancel();
+      await widget.host.chatWriteQueue;
+      var deletedCurrent = false;
+      final deletedKeys = <String>{};
+      for (final t in targets) {
+        if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(t.id)) continue;
+        await deleteScopedChat(widget.host.library.repo, t.scope, t.id);
+        deletedKeys.add(_batchChatKey(t.scope, t.id));
+        if (t.scope == _scope && t.id == _chatId) {
+          deletedCurrent = true;
+        }
+      }
+      if (deletedCurrent && _pointerWritable) {
+        try {
+          await writeNewChatPointer(
+            widget.host.library.repo,
+            _scope,
+            _pointerExtra,
+          );
+        } catch (_) {
+          /* chat files are already safely moved to trash */
+        }
+        final scope = _scope;
+        if (_project != null) {
+          try {
+            if (scope is FolderChatScope) {
+              await _store.rememberFolderChat(
+                scope.projectId,
+                scope.folderId,
+                null,
+              );
+            } else if (scope is ProjectChatScope) {
+              await _store.rememberProjectChat(scope.projectId, null);
+            }
+          } catch (_) {
+            /* metadata can recover on next open */
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _savedChats = _savedChats
+            .where((c) => !deletedKeys.contains(_batchChatKey(_scope, '${c['id']}')))
+            .toList();
+        _otherScopeChats = _otherScopeChats
+            .where((e) => !deletedKeys.contains(_batchChatKey(e.scope, e.id)))
+            .toList();
+        _selectedChatKeys.clear();
+        _batchDeleteMode = false;
+        if (deletedCurrent) {
+          _chatId = null;
+          _chatExtra = {};
+          _rememberedChatId = null;
+          _turns.clear();
+          _error = '';
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            zh ? '已批量删除 ${deletedKeys.length} 条对话' : 'Deleted ${deletedKeys.length} chat(s)',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = zh ? '部分对话删除未完成，请重试。' : 'Batch deletion failed.',
+        );
+      }
+    }
   }
 
   Future<void> openScopePicker() async {
@@ -525,6 +717,45 @@ class AiPanelState extends State<AiPanel> {
                               ),
                             ),
                           ),
+                          if (_allManageableChats().any((e) => e.isGeneral)) ...[
+                            TextButton.icon(
+                              key: const ValueKey('ai-sheet-clear-general-btn'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () {
+                                Navigator.of(sheetContext).pop();
+                                final generalKeys = _allManageableChats()
+                                    .where((e) => e.isGeneral)
+                                    .map((e) => _batchChatKey(e.scope, e.id))
+                                    .toSet();
+                                if (generalKeys.isEmpty) return;
+                                setState(() {
+                                  _selectedChatKeys
+                                    ..clear()
+                                    ..addAll(generalKeys);
+                                });
+                                unawaited(_batchDeleteSelectedChats());
+                              },
+                              icon: const Icon(
+                                Icons.delete_sweep_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                chinese ? '清理普通对话' : 'Clear General',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
                           CloudGlassIconButton(
                             icon: Icons.close_rounded,
                             tooltip: uiLabel(sheetContext, AppText.close),
@@ -1656,8 +1887,17 @@ class AiPanelState extends State<AiPanel> {
     } else {
       assistant.extra.remove('aiUsage');
     }
+    final currentProject = _project;
+    final projectMaterialsContext = currentProject != null
+        ? await _store.readProjectMaterialsContext(currentProject)
+        : '';
+    if (!mounted) return;
     final toolsOn =
-        !useLocal && !useAgent && !useClaude && widget.host.settings.aiAgentTools;
+        !useLocal &&
+        !useAgent &&
+        !useClaude &&
+        !(currentProject?.sourceOnly == true) &&
+        widget.host.settings.aiAgentTools;
     final tools = toolsOn
         ? agentToolDefinitions(phone: _phone.isSupported)
         : null;
@@ -1692,7 +1932,9 @@ class AiPanelState extends State<AiPanel> {
           baseUrl: activeBaseUrl,
           apiKey: activeApiKey,
           model: activeApiModel,
-          systemPrompt: _systemPrompt(),
+          systemPrompt: _systemPrompt(
+            projectMaterials: projectMaterialsContext,
+          ),
           messages: apiMessages,
           // The final round is text-only so the model always answers.
           tools: round < maxRounds - 1 ? tools : null,
@@ -1802,6 +2044,7 @@ class AiPanelState extends State<AiPanel> {
           _agentStatus = '';
         });
         await _persistSafely();
+        _maybeRefreshActiveAgentQuota(resolvedActive);
       }
     }
   }
@@ -2806,15 +3049,6 @@ class AiPanelState extends State<AiPanel> {
     );
   }
 
-  String get _scopeTitle {
-    final scope = _scope;
-    if (scope is FolderChatScope) {
-      return _project?.folder(scope.folderId)?.title ?? AppText.textbook;
-    }
-    if (scope is ProjectChatScope) return AppText.allTextbooks;
-    return AppText.generalChat;
-  }
-
   String _localizedScopeTitle(BuildContext context) {
     final scope = _scope;
     if (scope is FolderChatScope) {
@@ -2827,8 +3061,10 @@ class AiPanelState extends State<AiPanel> {
     return uiLabel(context, AppText.generalChat);
   }
 
-  String _systemPrompt() {
-    final agent = widget.host.settings.aiAgentTools
+  String _systemPrompt({String projectMaterials = ''}) {
+    final project = _project;
+    final agent =
+        widget.host.settings.aiAgentTools && !(project?.sourceOnly == true)
         ? agentSystemPrompt(
             widget.clock?.call() ?? DateTime.now(),
             phone: _phone.isSupported,
@@ -2838,11 +3074,38 @@ class AiPanelState extends State<AiPanel> {
       style: widget.host.settings.aiStyle,
       custom: widget.host.settings.aiCustomPrompt,
     ) + agent;
-    final project = _project;
-    return project == null
-        ? base
-        : '$base\n你正在 AI 项目「${project.title}」的「$_scopeTitle」中工作。'
-              '请结合用户附带的个人笔记与临时参考内容简洁作答，不编造不存在的引用或数据。';
+    if (project == null) return base;
+
+    final buf = StringBuffer(base);
+    final scope = _scope;
+    final legacyFolder = scope is FolderChatScope
+        ? project.folder(scope.folderId)
+        : null;
+    if (legacyFolder != null) {
+      buf.writeln(
+        '\n\n你正在项目「${project.title}」的「${legacyFolder.title}」中与用户对话。',
+      );
+    } else {
+      buf.writeln('\n\n你正在项目「${project.title}」中与用户对话。');
+    }
+    if (project.instructions.trim().isNotEmpty) {
+      buf.writeln('项目自定义指令：\n${project.instructions.trim()}');
+    }
+    if (project.sourceOnly) {
+      buf.writeln(
+        '【回答范围：仅根据项目资料】请严格只依据下方项目资料与本次对话附带内容作答，不要混入外部通用记忆或臆测；若资料中未提及，请直接如实说明。',
+      );
+    } else {
+      buf.writeln(
+        '【回答范围：项目资料 + 通用记忆】请优先参考下方项目资料，同时可结合你的通用知识与记忆提供完整、自然的解答。',
+      );
+    }
+    if (projectMaterials.trim().isNotEmpty) {
+      buf.writeln('\n--- 项目资料开始 ---\n$projectMaterials\n--- 项目资料结束 ---');
+    } else if (project.sourceOnly) {
+      buf.writeln('（当前项目尚未导入任何资料，请礼貌提示用户先导入项目资料。）');
+    }
+    return buf.toString();
   }
 
   Future<void> _chooseProject() async {
@@ -2905,27 +3168,355 @@ class AiPanelState extends State<AiPanel> {
     if (project != null) await _switchProject(project);
   }
 
-  Future<Project?> _readName(String title, {String? initial}) async {
-    final name = await showDialog<String>(
+  Future<void> _createProject() async {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    var name = '';
+    var instructions = '';
+    var sourceOnly = false;
+    final createdSpec =
+        await showDialog<({String name, String instructions, bool sourceOnly})>(
       context: context,
-      builder: (_) => _TextPromptDialog(
-        title: title,
-        initialText: initial ?? '',
-        maxLength: 40,
-        labelText: AppText.name,
-        confirmLabel: AppText.ok,
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          title: Text(zh ? '新建项目' : 'New Project'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextFormField(
+                    key: const ValueKey('project-create-name-input'),
+                    autofocus: true,
+                    maxLength: 40,
+                    onChanged: (v) => name = v,
+                    decoration: InputDecoration(
+                      labelText: zh ? '项目名称' : 'Project name',
+                      hintText: zh ? '例如：论文写作 / 临床复习' : 'e.g. Research / Study',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const ValueKey('project-create-instructions-input'),
+                    minLines: 2,
+                    maxLines: 4,
+                    onChanged: (v) => instructions = v,
+                    decoration: InputDecoration(
+                      labelText: zh ? '项目指令（选填）' : 'Instructions (optional)',
+                      hintText: zh
+                          ? '设定该项目的回答风格、角色或要求'
+                          : 'How should the assistant behave in this project?',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    key: const ValueKey('project-create-source-only-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    value: sourceOnly,
+                    onChanged: (v) => setDialogState(() => sourceOnly = v),
+                    title: Text(
+                      zh ? '仅根据项目资料回答' : 'Answer strictly from project materials',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      sourceOnly
+                          ? (zh
+                                ? '开启：仅依据导入的资料作答，不混入外部记忆'
+                                : 'On: relies only on imported project materials')
+                          : (zh
+                                ? '关闭（默认）：结合项目资料与通用记忆自由回答'
+                                : 'Off (default): combines materials with general memory'),
+                      style: Theme.of(dialogCtx).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(zh ? '取消' : 'Cancel'),
+            ),
+            FilledButton(
+              key: const ValueKey('project-create-confirm-btn'),
+              onPressed: () {
+                final clean = name.trim();
+                if (clean.isEmpty) return;
+                Navigator.pop(dialog, (
+                  name: clean,
+                  instructions: instructions.trim(),
+                  sourceOnly: sourceOnly,
+                ));
+              },
+              child: Text(zh ? '创建项目' : 'Create'),
+            ),
+          ],
+        ),
       ),
     );
-    if (!mounted || name == null || name.isEmpty) return null;
-    return _store.createProject(name);
-  }
-
-  Future<void> _createProject() async {
-    final created = await _readName("New AI Project");
-    if (created == null || !mounted) return;
+    if (createdSpec == null || !mounted) return;
+    final created = await _store.createProject(
+      createdSpec.name,
+      instructions: createdSpec.instructions,
+      sourceOnly: createdSpec.sourceOnly,
+    );
     await _reloadProjects();
     if (!mounted) return;
     await _switchProject(created);
+  }
+
+  Future<void> _toggleProjectSourceOnly(Project project) async {
+    if (_busySending) return;
+    final updated = await _store.updateProjectConfig(
+      project.id,
+      sourceOnly: !project.sourceOnly,
+    );
+    if (!mounted) return;
+    setState(() {
+      _project = updated;
+      _projects = _projects
+          .map((p) => p.id == updated.id ? updated : p)
+          .toList();
+    });
+  }
+
+  Future<void> _importFilesToProject(Project project) async {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['pdf', 'md', 'markdown', 'txt', 'docx'],
+      allowMultiple: true,
+      withData: false,
+      withReadStream: true,
+    );
+    if (result == null || result.files.isEmpty || !mounted) return;
+
+    var latest = project;
+    var imported = 0;
+    for (final file in result.files) {
+      try {
+        final att = await _extractTemporaryAttachment(file);
+        if (att == null || att.excerpt.trim().isEmpty) continue;
+        latest = await _store.addProjectMaterial(
+          projectId: latest.id,
+          name: att.name,
+          textContent: att.excerpt,
+        );
+        imported++;
+      } catch (e) {
+        if (mounted) setState(() => _error = '$e');
+      }
+    }
+    if (!mounted || imported == 0) return;
+    setState(() {
+      _project = latest;
+      _projects = _projects
+          .map((p) => p.id == latest.id ? latest : p)
+          .toList();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          zh ? '已向项目导入 $imported 份资料' : 'Imported $imported material(s)',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openProjectMaterialsDialog(Project initialProject) async {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    var current = initialProject;
+    await showDialog<void>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          final paper = PaperPalette.of(dialogCtx);
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.folder_special_outlined, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    zh ? '${current.title} · 项目资料' : '${current.title} · Materials',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SwitchListTile(
+                    key: const ValueKey('project-materials-source-only-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    value: current.sourceOnly,
+                    onChanged: (v) async {
+                      final updated = await _store.updateProjectConfig(
+                        current.id,
+                        sourceOnly: v,
+                      );
+                      current = updated;
+                      if (mounted) {
+                        setState(() {
+                          _project = updated;
+                          _projects = _projects
+                              .map((p) => p.id == updated.id ? updated : p)
+                              .toList();
+                        });
+                      }
+                      if (dialogCtx.mounted) setDialogState(() {});
+                    },
+                    title: Text(
+                      zh ? '仅根据项目资料回答' : 'Strict project-materials only',
+                      style: const TextStyle(
+                        fontSize: 13.8,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      current.sourceOnly
+                          ? (zh ? '仅引用下方资料，不混用通用记忆' : 'Materials only')
+                          : (zh ? '结合下方资料与通用记忆自由回答' : 'Materials + general memory'),
+                      style: Theme.of(dialogCtx).textTheme.bodySmall,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          zh
+                              ? '已导入资料（${current.materials.length}）'
+                              : 'Imported Materials (${current.materials.length})',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: paper.inkMuted,
+                          ),
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('project-materials-import-btn'),
+                        onPressed: () async {
+                          await _importFilesToProject(current);
+                          final refreshed = _project;
+                          if (refreshed != null && refreshed.id == current.id) {
+                            current = refreshed;
+                            if (dialogCtx.mounted) setDialogState(() {});
+                          }
+                        },
+                        icon: const Icon(Icons.upload_file_rounded, size: 16),
+                        label: Text(zh ? '导入文件' : 'Import Files'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (current.materials.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Text(
+                        zh
+                            ? '暂未导入资料。支持导入 PDF、Word (.docx)、Markdown 和 TXT 文件作为项目专属知识源。'
+                            : 'No materials yet. Import PDF, DOCX, Markdown, or TXT files.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(dialogCtx).textTheme.bodySmall?.copyWith(
+                          color: paper.inkMuted,
+                        ),
+                      ),
+                    )
+                  else
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 240),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: current.materials.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (_, idx) {
+                          final mat = current.materials[idx];
+                          final kb = (mat.sizeBytes / 1024).clamp(0.1, 99999);
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 0,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            tileColor: paper.mistIce,
+                            leading: Icon(
+                              Icons.description_outlined,
+                              size: 18,
+                              color: paper.inkMuted,
+                            ),
+                            title: Text(
+                              mat.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.2,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${kb.toStringAsFixed(1)} KB',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: paper.inkSubtle,
+                              ),
+                            ),
+                            trailing: IconButton(
+                              tooltip: zh ? '移除' : 'Remove',
+                              icon: Icon(
+                                Icons.delete_outline_rounded,
+                                size: 17,
+                                color: paper.inkSubtle,
+                              ),
+                              onPressed: () async {
+                                final updated = await _store
+                                    .removeProjectMaterial(
+                                      projectId: current.id,
+                                      materialId: mat.id,
+                                    );
+                                current = updated;
+                                if (mounted) {
+                                  setState(() {
+                                    _project = updated;
+                                    _projects = _projects
+                                        .map((p) => p.id == updated.id ? updated : p)
+                                        .toList();
+                                  });
+                                }
+                                if (dialogCtx.mounted) setDialogState(() {});
+                              },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(zh ? '完成' : 'Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _reloadProjects() async {
@@ -3884,92 +4475,91 @@ class AiPanelState extends State<AiPanel> {
                             _switchProject(null);
                           },
                         ),
-                        for (final project in _projects)
-                          Theme(
-                            data: Theme.of(sheet).copyWith(
-                              dividerColor: Colors.transparent,
+                        for (final project in _projects) ...[
+                          ListTile(
+                            key: ValueKey('chat-scope-project-${project.id}'),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
                             ),
-                            child: ExpansionTile(
-                              key: PageStorageKey('project-${project.id}'),
-                              initiallyExpanded: project.id == _project?.id,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
+                            selectedTileColor: paper.menuActiveFill,
+                            leading: Icon(
+                              Icons.folder_outlined,
+                              size: 19,
+                              color: project.id == _project?.id &&
+                                      _scope is ProjectChatScope
+                                  ? paper.menuActiveInk
+                                  : paper.inkMuted,
+                            ),
+                            title: Text(
+                              project.title,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: project.id == _project?.id
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: project.id == _project?.id
+                                    ? paper.menuActiveInk
+                                    : paper.ink,
                               ),
-                              collapsedShape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              leading: Icon(
-                                Icons.folder_outlined,
-                                size: 19,
+                            ),
+                            subtitle: Text(
+                              chinese
+                                  ? '${project.materials.length} 份资料 · ${project.sourceOnly ? '仅根据资料' : '资料 + 记忆'}'
+                                  : '${project.materials.length} file(s) · ${project.sourceOnly ? 'Materials only' : 'Materials + memory'}',
+                              style: TextStyle(
+                                fontSize: 11.5,
                                 color: paper.inkMuted,
                               ),
-                              title: Text(
-                                project.title,
-                                style: const TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w500,
+                            ),
+                            selected: project.id == _project?.id &&
+                                _scope is ProjectChatScope,
+                            onTap: () {
+                              Navigator.pop(sheet);
+                              _switchProject(project);
+                            },
+                          ),
+                          for (final folder in project.folders)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 22),
+                              child: ListTile(
+                                dense: true,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
                                 ),
-                              ),
-                              children: [
-                                ListTile(
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  selectedTileColor: paper.menuActiveFill,
-                                  contentPadding: const EdgeInsets.only(
-                                    left: 40,
-                                    right: 16,
-                                  ),
-                                  leading: Icon(
-                                    Icons.hub_outlined,
-                                    size: 18,
-                                    color: paper.inkMuted,
-                                  ),
-                                  title: const UiText('All Textbooks'),
-                                  selected:
-                                      _scope == ProjectChatScope(project.id),
-                                  onTap: () {
-                                    Navigator.pop(sheet);
-                                    _switchProject(project);
-                                  },
+                                selectedTileColor: paper.menuActiveFill,
+                                leading: Icon(
+                                  Icons.subdirectory_arrow_right_rounded,
+                                  size: 16,
+                                  color: _scope ==
+                                          FolderChatScope(project.id, folder.id)
+                                      ? paper.menuActiveInk
+                                      : paper.inkSubtle,
                                 ),
-                                for (final folder in project.folders)
-                                  ListTile(
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    selectedTileColor: paper.menuActiveFill,
-                                    contentPadding: const EdgeInsets.only(
-                                      left: 40,
-                                      right: 16,
-                                    ),
-                                    leading: Icon(
-                                      Icons.menu_book_outlined,
-                                      size: 18,
-                                      color: paper.inkMuted,
-                                    ),
-                                    title: Text(folder.title),
-                                    selected:
-                                        _scope ==
-                                        FolderChatScope(project.id, folder.id),
-                                    onTap: () async {
-                                      Navigator.pop(sheet);
-                                      if (_project?.id != project.id &&
-                                          !await _switchScope(
+                                title: Text(
+                                  folder.title,
+                                  style: TextStyle(
+                                    fontSize: 13.2,
+                                    color: _scope ==
                                             FolderChatScope(
                                               project.id,
                                               folder.id,
-                                            ),
-                                            project,
-                                          )) {
-                                        return;
-                                      }
-                                      await _switchToFolder(folder);
-                                    },
+                                            )
+                                        ? paper.menuActiveInk
+                                        : paper.ink,
                                   ),
-                              ],
+                                ),
+                                selected: _scope ==
+                                    FolderChatScope(project.id, folder.id),
+                                onTap: () {
+                                  Navigator.pop(sheet);
+                                  _switchScope(
+                                    FolderChatScope(project.id, folder.id),
+                                    project,
+                                  );
+                                },
+                              ),
                             ),
-                          ),
+                        ],
                         Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -4104,6 +4694,33 @@ class AiPanelState extends State<AiPanel> {
                         ),
                       ),
                     ),
+                    if (_savedChats.isNotEmpty || _otherScopeChats.isNotEmpty)
+                      Tooltip(
+                        message: _batchDeleteMode
+                            ? (zh ? '退出批量管理' : 'Done')
+                            : (zh ? '批量管理 / 删除对话' : 'Batch delete chats'),
+                        child: IconButton(
+                          key: const ValueKey('ai-history-batch-toggle'),
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 30,
+                            height: 30,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: _busySending
+                              ? null
+                              : _toggleBatchDeleteMode,
+                          icon: Icon(
+                            _batchDeleteMode
+                                ? Icons.close_rounded
+                                : Icons.checklist_rounded,
+                            size: 16.5,
+                            color: _batchDeleteMode
+                                ? scheme.primary
+                                : paper.inkMuted,
+                          ),
+                        ),
+                      ),
                     Tooltip(
                       message: _aiSection == 'history'
                           ? (zh ? '返回当前对话' : 'Back to Chat')
@@ -4133,6 +4750,104 @@ class AiPanelState extends State<AiPanel> {
                     ),
                   ],
                 ),
+                if (_batchDeleteMode) ...[
+                  const SizedBox(height: 6),
+                  PureCloudOpticalSurface(
+                    key: const ValueKey('ai-history-batch-bar'),
+                    radius: 13,
+                    tier: PureCloudOpticalTier.flatCard,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                key: const ValueKey('ai-history-select-general'),
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _selectAllManageableChats(
+                                  generalOnly: true,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  child: Text(
+                                    zh ? '选普通对话' : 'General',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: paper.menuActiveInk,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: InkWell(
+                                key: const ValueKey('ai-history-select-all'),
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _selectAllManageableChats(
+                                  generalOnly: false,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  child: Text(
+                                    zh ? '全选' : 'All',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: paper.inkMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        SizedBox(
+                          height: 30,
+                          child: FilledButton.icon(
+                            key: const ValueKey('ai-history-batch-delete'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _selectedChatKeys.isEmpty
+                                  ? paper.mistIce
+                                  : const Color(0xFFDC2626),
+                              foregroundColor: _selectedChatKeys.isEmpty
+                                  ? paper.inkSubtle
+                                  : Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              textStyle: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            onPressed: _selectedChatKeys.isEmpty || _busySending
+                                ? null
+                                : _batchDeleteSelectedChats,
+                            icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                            label: Text(
+                              zh
+                                  ? '删除所选 (${_selectedChatKeys.length})'
+                                  : 'Delete (${_selectedChatKeys.length})',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 SpringPressScale(
                   enabled: !(_busySending || _restoringChat),
@@ -4265,10 +4980,12 @@ class AiPanelState extends State<AiPanel> {
                           builder: (context) {
                             final chat = _savedChats[i];
                             final id = '${chat['id']}';
-                            final active = id == _chatId;
+                            final batchKey = _batchChatKey(_scope, id);
+                            final checked = _selectedChatKeys.contains(batchKey);
+                            final active = !_batchDeleteMode && id == _chatId;
                             final title = _displayChatTitle(context, chat);
                             return DecoratedBox(
-                              decoration: active
+                              decoration: active || (_batchDeleteMode && checked)
                                   ? BoxDecoration(
                                       borderRadius: BorderRadius.circular(13),
                                       gradient: LinearGradient(
@@ -4285,56 +5002,85 @@ class AiPanelState extends State<AiPanel> {
                               child: Material(
                                 type: MaterialType.transparency,
                                 child: InkWell(
+                                  key: ValueKey('ai-history-item-$id'),
                                   borderRadius: BorderRadius.circular(13),
                                   onTap: _busySending
                                       ? null
                                       : () {
+                                          if (_batchDeleteMode) {
+                                            setState(() {
+                                              if (checked) {
+                                                _selectedChatKeys.remove(batchKey);
+                                              } else {
+                                                _selectedChatKeys.add(batchKey);
+                                              }
+                                            });
+                                            return;
+                                          }
                                           if (_aiSection != 'chat') {
                                             setState(() => _aiSection = 'chat');
                                           }
                                           _openSavedChat(chat);
                                         },
                                   child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8.5,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.bodySmall
-                                            ?.copyWith(
-                                              fontWeight: active
-                                                  ? FontWeight.w600
-                                                  : FontWeight.w500,
-                                              color: active
-                                                  ? paper.menuActiveInk
-                                                  : paper.ink,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        _chatWhen(chat),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: paper.inkSubtle,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8.5,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        if (_batchDeleteMode) ...[
+                                          Icon(
+                                            checked
+                                                ? Icons.check_circle_rounded
+                                                : Icons.radio_button_unchecked_rounded,
+                                            size: 17,
+                                            color: checked
+                                                ? scheme.primary
+                                                : paper.inkSubtle,
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme.textTheme.bodySmall
+                                                    ?.copyWith(
+                                                      fontWeight: active
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w500,
+                                                      color: active
+                                                          ? paper.menuActiveInk
+                                                          : paper.ink,
+                                                    ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                _chatWhen(chat),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: paper.inkSubtle,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
+                            );
+                          },
+                        ),
                         if (i < _savedChats.length - 1)
                           const SizedBox(height: 3),
                       ],
@@ -4361,6 +5107,8 @@ class AiPanelState extends State<AiPanel> {
                           Builder(
                             builder: (context) {
                               final entry = _otherScopeChats[i];
+                              final batchKey = _batchChatKey(entry.scope, entry.id);
+                              final checked = _selectedChatKeys.contains(batchKey);
                               final title = _displayChatTitle(
                                 context,
                                 entry.chat,
@@ -4370,15 +5118,28 @@ class AiPanelState extends State<AiPanel> {
                                 entry.scope,
                               );
                               return Material(
-                                color: Colors.transparent,
+                                color: _batchDeleteMode && checked
+                                    ? paper.menuActiveFill
+                                    : Colors.transparent,
                                 shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(9),
+                                  borderRadius: BorderRadius.circular(11),
                                 ),
                                 child: InkWell(
-                                  borderRadius: BorderRadius.circular(9),
+                                  key: ValueKey('ai-history-other-${entry.id}'),
+                                  borderRadius: BorderRadius.circular(11),
                                   onTap: _busySending
                                       ? null
                                       : () {
+                                          if (_batchDeleteMode) {
+                                            setState(() {
+                                              if (checked) {
+                                                _selectedChatKeys.remove(batchKey);
+                                              } else {
+                                                _selectedChatKeys.add(batchKey);
+                                              }
+                                            });
+                                            return;
+                                          }
                                           if (_aiSection != 'chat') {
                                             setState(() => _aiSection = 'chat');
                                           }
@@ -4391,28 +5152,46 @@ class AiPanelState extends State<AiPanel> {
                                       horizontal: 10,
                                       vertical: 8.5,
                                     ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                    child: Row(
                                       children: [
-                                        Text(
-                                          title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w500,
-                                                color: paper.ink,
+                                        if (_batchDeleteMode) ...[
+                                          Icon(
+                                            checked
+                                                ? Icons.check_circle_rounded
+                                                : Icons.radio_button_unchecked_rounded,
+                                            size: 17,
+                                            color: checked
+                                                ? scheme.primary
+                                                : paper.inkSubtle,
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme.textTheme.bodySmall
+                                                    ?.copyWith(
+                                                      fontWeight: FontWeight.w500,
+                                                      color: paper.ink,
+                                                    ),
                                               ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${_chatWhen(entry.chat)} · $scopeText',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: paper.inkSubtle,
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                '${_chatWhen(entry.chat)} · $scopeText',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: paper.inkSubtle,
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ],
@@ -5153,6 +5932,14 @@ class AiPanelState extends State<AiPanel> {
                                     activeResolved.spec.supportsThinking;
                                 final compactPills =
                                     bodyWidth < 430 || compact;
+                                final usageSnap = _latestContextAndCacheUsage();
+                                final textScaleNow =
+                                    MediaQuery.textScalerOf(context).scale(14.0);
+                                final showQuotaBadge =
+                                    bodyWidth >= 360 &&
+                                    textScaleNow <= 19.0 &&
+                                    (activeResolved?.isAgent == true ||
+                                        usageSnap.contextTokens > 0);
                                 return Row(
                                   children: [
                                     Flexible(
@@ -5216,7 +6003,7 @@ class AiPanelState extends State<AiPanel> {
                                           : const SizedBox.shrink(),
                                     ),
                                     if (widget.host.session.markdown != null &&
-                                        bodyWidth >= 600)
+                                        bodyWidth >= 660)
                                       Padding(
                                         padding: const EdgeInsets.only(left: 8),
                                         child: FilterChip(
@@ -5237,6 +6024,20 @@ class AiPanelState extends State<AiPanel> {
                                                 ),
                                         ),
                                       ),
+                                    if (showQuotaBadge) ...[
+                                      const Spacer(),
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 6),
+                                        child: AiContextQuotaPill(
+                                          host: widget.host,
+                                          activeModel: activeResolved,
+                                          contextTokens:
+                                              usageSnap.contextTokens,
+                                          cachedTokens: usageSnap.cachedTokens,
+                                          compact: bodyWidth < 520 || compact,
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 );
                               },
@@ -6281,31 +7082,6 @@ class AiPanelState extends State<AiPanel> {
     await _switchToFolder(folder);
   }
 
-  Widget _scopeChip(
-    String label,
-    bool selected,
-    VoidCallback onTap, {
-    bool localize = false,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        label: localize
-            ? UiText(label, maxLines: 1, overflow: TextOverflow.ellipsis)
-            : Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-        selected: selected,
-        visualDensity: VisualDensity.compact,
-        labelStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: selected
-              ? scheme.onSecondaryContainer
-              : scheme.onSurfaceVariant,
-        ),
-        onSelected: _busySending ? null : (_) => onTap(),
-      ),
-    );
-  }
-
   Widget _projectBar() {
     // A determinate-free spinner here would animate forever in widget tests
     // (and any frame-time budget), so the loading state stays static.
@@ -6313,11 +7089,11 @@ class AiPanelState extends State<AiPanel> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final paper = PaperPalette.of(context);
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final project = _project;
-    final folders = project?.folders ?? const <ProjectFolder>[];
     return Container(
       key: const ValueKey('ai-project-bar'),
-      padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+      padding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: paper.listDividerSoft)),
       ),
@@ -6328,11 +7104,11 @@ class AiPanelState extends State<AiPanel> {
             onPressed: _chooseProject,
             icon: Icon(
               Icons.folder_special_outlined,
-              size: 17,
+              size: 16.5,
               color: project != null ? scheme.primary : paper.inkMuted,
             ),
             label: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 136),
+              constraints: const BoxConstraints(maxWidth: 140),
               child: project != null
                   ? Text(
                       project.title,
@@ -6369,25 +7145,59 @@ class AiPanelState extends State<AiPanel> {
                       ),
                     )
                   else ...[
-                    _scopeChip(
-                      AppText.allTextbooks,
-                      _scope is ProjectChatScope,
-                      () => _switchProject(project),
-                      localize: true,
-                    ),
-                    for (final folder in folders)
-                      _scopeChip(
-                        folder.title,
-                        _scope is FolderChatScope &&
-                            (_scope as FolderChatScope).folderId == folder.id,
-                        () => _switchToFolder(folder),
-                      ),
+                    const SizedBox(width: 4),
                     ActionChip(
-                      avatar: const Icon(Icons.add_rounded, size: 16),
-                      label: const UiText(AppText.textbook),
+                      key: const ValueKey('ai-project-materials-btn'),
+                      avatar: Icon(
+                        Icons.description_outlined,
+                        size: 15,
+                        color: scheme.primary,
+                      ),
+                      label: Text(
+                        project.materials.isEmpty
+                            ? (zh ? '导入资料' : 'Import files')
+                            : (zh
+                                  ? '项目资料 (${project.materials.length})'
+                                  : 'Files (${project.materials.length})'),
+                      ),
                       visualDensity: VisualDensity.compact,
-                      labelStyle: theme.textTheme.bodySmall,
-                      onPressed: () => _addFolder(project),
+                      labelStyle: theme.textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: paper.ink,
+                      ),
+                      onPressed: _busySending
+                          ? null
+                          : () => _openProjectMaterialsDialog(project),
+                    ),
+                    const SizedBox(width: 6),
+                    FilterChip(
+                      key: const ValueKey('ai-project-source-only-toggle'),
+                      visualDensity: VisualDensity.compact,
+                      showCheckmark: false,
+                      avatar: Icon(
+                        project.sourceOnly
+                            ? Icons.menu_book_outlined
+                            : Icons.auto_awesome_outlined,
+                        size: 14.5,
+                        color: project.sourceOnly
+                            ? scheme.primary
+                            : paper.inkMuted,
+                      ),
+                      label: Text(
+                        project.sourceOnly
+                            ? (zh ? '仅根据资料' : 'Materials only')
+                            : (zh ? '资料 + 记忆' : 'Materials + memory'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: project.sourceOnly
+                              ? scheme.primary
+                              : paper.inkMuted,
+                        ),
+                      ),
+                      selected: project.sourceOnly,
+                      onSelected: _busySending
+                          ? null
+                          : (_) => unawaited(_toggleProjectSourceOnly(project)),
                     ),
                   ],
                 ],
@@ -6422,14 +7232,17 @@ class AiPanelState extends State<AiPanel> {
                 color: scheme.error,
               ),
             ),
-          if (project != null) ...[
+          if (project != null)
             IconButton(
               tooltip: uiLabel(context, AppText.importExport),
               visualDensity: VisualDensity.compact,
               onPressed: _projectTransfer,
-              icon: const Icon(Icons.import_export_rounded, size: 20),
+              icon: Icon(
+                Icons.import_export_rounded,
+                size: 18,
+                color: paper.inkMuted,
+              ),
             ),
-          ],
         ],
       ),
     );
@@ -6997,114 +7810,130 @@ class AiPanelState extends State<AiPanel> {
     final bubbleCitations = _citationsForBubble(turn);
 
     if (mine) {
-      // Soft mist-lavender luminous user prompt card, full-width aligned.
-      final promptCardColor = dark
+      // ChatGPT-style clean right-aligned soft pill bubble (no full-width box, no '● You' header).
+      final userBubbleColor = dark
           ? Color.alphaBlend(
-              paper.mistLavender.withValues(alpha: 0.45),
-              paper.elevated,
+              paper.tokens.accent.withValues(alpha: 0.16),
+              paper.surfacePillWhiteTop,
             )
           : Color.alphaBlend(
-              paper.mistLavender.withValues(alpha: 0.72),
-              paper.menuSurface,
+              paper.tokens.accent.withValues(alpha: 0.08),
+              Colors.white.withValues(alpha: 0.90),
             );
-      final eyebrowColor = paper.menuActiveInk;
-      final dotColor = dark
-          ? const Color(0xFF91AFFF)
-          : const Color(0xFF3E57BE);
-      return Container(
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      return SizedBox(
         key: const ValueKey('ai-editorial-prompt'),
-        margin: const EdgeInsets.only(bottom: 18, top: 6),
-        decoration: BoxDecoration(
-          color: promptCardColor,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: paper.menuActiveBorder,
-            width: 0.95,
-          ),
-          boxShadow: dark
-              ? null
-              : const [
-                  BoxShadow(
-                    color: Color(0x0A2B3B6B),
-                    blurRadius: 14,
-                    offset: Offset(0, 4),
+        width: double.infinity,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16, top: 6),
+          child: LayoutBuilder(
+            builder: (ctx, box) {
+              final maxBubbleW = math.min(box.maxWidth * 0.76, 620.0);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBubbleW),
+                    child: Container(
+                      key: ValueKey('ai-user-bubble-${turn.id}'),
+                      decoration: BoxDecoration(
+                        color: userBubbleColor,
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: dark
+                            ? null
+                            : [
+                                BoxShadow(
+                                  color: paper.tokens.shadowRgb.withValues(
+                                    alpha: 0.06,
+                                  ),
+                                  blurRadius: 12,
+                                  spreadRadius: -3,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10.5,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AiMarkdown(turn.content),
+                          if (turn.hasImages)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: paper.menuSurface,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.image_outlined,
+                                      size: 13,
+                                      color: scheme.primary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      zh
+                                          ? '已附带 ${turn.imageDataUrls.length} 张图片'
+                                          : '${turn.imageDataUrls.length} image(s)',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: paper.inkMuted,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (bubbleCitations.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            _buildCitationSourceHeader(
+                              bubbleCitations,
+                              theme,
+                              scheme,
+                              dark,
+                            ),
+                          ],
+                          if (turn.extra['retrieval'] is Map)
+                            _retrievalDiagnostics(
+                              turn.extra['retrieval'] as Map,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3, right: 2),
+                    child: SizedBox(
+                      width: 26,
+                      height: 26,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        iconSize: 14.5,
+                        tooltip: zh ? '复制' : 'Copy',
+                        onPressed: () => unawaited(_copy(turn)),
+                        icon: Icon(
+                          Icons.content_copy_rounded,
+                          color: paper.inkSubtle.withValues(alpha: 0.72),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
-        ),
-        padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  margin: const EdgeInsets.only(right: 6.5),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: dotColor,
-                  ),
-                ),
-                UiText(
-                  "You",
-                  style: EditorialStyle.eyebrow(context).copyWith(
-                    color: eyebrowColor,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            AiMarkdown(turn.content),
-            if (turn.hasImages)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: paper.menuSurface,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: paper.menuBorder),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.image_outlined,
-                          size: 13,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          Localizations.localeOf(context).languageCode == 'zh'
-                              ? '已附带 ${turn.imageDataUrls.length} 张图片'
-                              : '${turn.imageDataUrls.length} image(s) attached',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: paper.inkMuted,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            if (bubbleCitations.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              _buildCitationSourceHeader(bubbleCitations, theme, scheme, dark),
-            ],
-            if (turn.extra['retrieval'] is Map)
-              _retrievalDiagnostics(turn.extra['retrieval'] as Map),
-          ],
+              );
+            },
+          ),
         ),
       );
     }
@@ -7112,37 +7941,24 @@ class AiPanelState extends State<AiPanel> {
     final responseReady =
         turn.content.isNotEmpty &&
         !(_streaming && identical(turn, _turns.last));
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
 
-    // Precision Studio Article Stream for AI Response — full-width left-aligned
+    // ChatGPT-style clean left-aligned response stream — borderless, distraction-free
     return Padding(
       key: const ValueKey('ai-magazine-response'),
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                  color: paper.iconBoxFill,
-                  borderRadius: BorderRadius.circular(7),
-                  border: Border.all(
-                    color: paper.menuBorder,
-                    width: 0.85,
-                  ),
-                ),
-                child: Center(
-                  child: AiBrandIcon.forModelId(
-                    turn.modelId,
-                    fallbackLabel: turn.modelLabel,
-                    size: 14,
-                  ),
-                ),
+              AiBrandIcon.forModelId(
+                turn.modelId,
+                fallbackLabel: turn.modelLabel,
+                size: 15.5,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               Flexible(
                 child: Text(
                   key: ValueKey('ai-turn-model-label-${turn.id}'),
@@ -7157,58 +7973,62 @@ class AiPanelState extends State<AiPanel> {
                   overflow: TextOverflow.ellipsis,
                   style: EditorialStyle.eyebrow(context).copyWith(
                     color: paper.inkMuted,
-                    letterSpacing: 0.4,
+                    letterSpacing: 0.25,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           if (turn.reasoning.isNotEmpty)
-            Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: paper.mistIce,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: paper.menuBorder),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                child: ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  childrenPadding: const EdgeInsets.only(bottom: 10),
-                  dense: true,
-                  title: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.psychology_outlined,
-                        size: 16,
-                        color: paper.inkSubtle,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: UiText(
-                          "Reasoning",
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: paper.inkMuted,
-                            fontWeight: FontWeight.w600,
-                          ),
+            Theme(
+              data: theme.copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 10),
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                controlAffinity: ListTileControlAffinity.trailing,
+                title: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_outlined,
+                      size: 14.5,
+                      color: paper.inkSubtle,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: UiText(
+                        "Reasoning",
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: paper.inkMuted,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
-                    ],
-                  ),
-                  children: [
-                    SelectableText(
+                    ),
+                  ],
+                ),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.only(left: 10),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                          color: paper.tokens.borderRgb.withValues(alpha: 0.16),
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                    child: SelectableText(
                       turn.reasoning,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: paper.inkMuted,
                         height: 1.62,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           if (bubbleCitations.isNotEmpty)
@@ -7226,13 +8046,11 @@ class AiPanelState extends State<AiPanel> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
-                    width: 15,
-                    height: 15,
+                    width: 14,
+                    height: 14,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: dark
-                          ? paper.menuActiveInk
-                          : const Color(0xFF3E57BE),
+                      color: paper.tokens.accent,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -7249,125 +8067,143 @@ class AiPanelState extends State<AiPanel> {
             AiMarkdown(turn.content),
           if (turn.extra['retrieval'] is Map)
             _retrievalDiagnostics(turn.extra['retrieval'] as Map),
-          if (AiUsage.fromJson(turn.extra['aiUsage']) case final usage?)
-            AiUsageBadge(usage: usage),
           if (responseReady)
             Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: PopupMenuButton<String>(
-                  key: ValueKey('ai-response-more-${turn.id}'),
-                  tooltip: uiLabel(context, "Response Actions"),
-                  padding: EdgeInsets.zero,
-                  position: PopupMenuPosition.under,
-                  offset: const Offset(0, 6),
-                  color: paper.menuSurface,
-                  surfaceTintColor: Colors.transparent,
-                  elevation: dark ? 10 : 8,
-                  shadowColor: dark ? Colors.black : const Color(0x242B3B6B),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: paper.menuBorder, width: 1.0),
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: IconButton(
+                      key: ValueKey('ai-response-quick-copy-${turn.id}'),
+                      padding: EdgeInsets.zero,
+                      iconSize: 15.5,
+                      tooltip: zh ? '复制' : 'Copy',
+                      onPressed: () => unawaited(_copy(turn)),
+                      icon: Icon(
+                        Icons.content_copy_rounded,
+                        color: paper.inkSubtle,
+                      ),
+                    ),
                   ),
-                  onSelected: (value) {
-                    switch (value) {
-                      case 'copy':
-                        unawaited(_copy(turn));
-                      case 'word':
-                        unawaited(
-                          _export(
-                            turn.content,
-                            suggestAiWordFileName(
-                              turn.content,
-                              fallback: 'PureNote-Response',
-                            ),
-                          ),
-                        );
-                      case 'mindmap':
-                        unawaited(_convertAnswerToMindMap(turn));
-                      case 'save':
-                        unawaited(_saveAnswer(turn));
-                    }
-                  },
-                  itemBuilder: (menuContext) {
-                    final zh =
-                        Localizations.localeOf(menuContext).languageCode ==
-                        'zh';
-                    PopupMenuItem<String> entry(
-                      String value,
-                      IconData icon,
-                      String zhLabel,
-                      String enLabel,
-                    ) => PopupMenuItem<String>(
-                      key: ValueKey('ai-response-action-$value'),
-                      value: value,
-                      height: 44,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(icon, size: 18, color: paper.ink),
-                          const SizedBox(width: 10),
-                          Text(
-                            zh ? zhLabel : enLabel,
-                            style: TextStyle(
-                              fontSize: 13.8,
-                              fontWeight: FontWeight.w500,
-                              color: paper.ink,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                    return [
-                      entry('copy', Icons.copy_rounded, '复制', 'Copy'),
-                      entry(
-                        'word',
-                        Icons.description_outlined,
-                        '导出 Word',
-                        'Export Word',
-                      ),
-                      entry(
-                        'mindmap',
-                        Icons.account_tree_outlined,
-                        '制作脑图',
-                        'Create Mind Map',
-                      ),
-                      entry(
-                        'save',
+                  const SizedBox(width: 2),
+                  SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: IconButton(
+                      key: ValueKey('ai-response-quick-save-${turn.id}'),
+                      padding: EdgeInsets.zero,
+                      iconSize: 16,
+                      tooltip: zh ? '保存为笔记' : 'Save',
+                      onPressed: () => unawaited(_saveAnswer(turn)),
+                      icon: Icon(
                         Icons.bookmark_border_rounded,
-                        '保存',
-                        'Save',
+                        color: paper.inkSubtle,
                       ),
-                    ];
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: paper.menuSurface,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: paper.menuBorder, width: 0.95),
-                      boxShadow: dark
-                          ? null
-                          : const [
-                              BoxShadow(
-                                color: Color(0x0A2B3B6B),
-                                blurRadius: 8,
-                                offset: Offset(0, 2),
-                              ),
-                            ],
-                    ),
-                    child: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 18,
-                      color: paper.inkMuted,
                     ),
                   ),
-                ),
+                  const SizedBox(width: 2),
+                  PopupMenuButton<String>(
+                    key: ValueKey('ai-response-more-${turn.id}'),
+                    tooltip: uiLabel(context, "Response Actions"),
+                    padding: EdgeInsets.zero,
+                    position: PopupMenuPosition.under,
+                    offset: const Offset(0, 6),
+                    color: paper.menuSurface,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: dark ? 10 : 8,
+                    shadowColor: dark ? Colors.black : const Color(0x242B3B6B),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(color: paper.menuBorder, width: 1.0),
+                    ),
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'copy':
+                          unawaited(_copy(turn));
+                        case 'word':
+                          unawaited(
+                            _export(
+                              turn.content,
+                              suggestAiWordFileName(
+                                turn.content,
+                                fallback: 'PureNote-Response',
+                              ),
+                            ),
+                          );
+                        case 'mindmap':
+                          unawaited(_convertAnswerToMindMap(turn));
+                        case 'save':
+                          unawaited(_saveAnswer(turn));
+                      }
+                    },
+                    itemBuilder: (menuContext) {
+                      final menuZh =
+                          Localizations.localeOf(menuContext).languageCode ==
+                          'zh';
+                      PopupMenuItem<String> entry(
+                        String value,
+                        IconData icon,
+                        String zhLabel,
+                        String enLabel,
+                      ) => PopupMenuItem<String>(
+                        key: ValueKey('ai-response-action-$value'),
+                        value: value,
+                        height: 44,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(icon, size: 18, color: paper.ink),
+                            const SizedBox(width: 10),
+                            Text(
+                              menuZh ? zhLabel : enLabel,
+                              style: TextStyle(
+                                fontSize: 13.8,
+                                fontWeight: FontWeight.w500,
+                                color: paper.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                      return [
+                        entry('copy', Icons.copy_rounded, '复制', 'Copy'),
+                        entry(
+                          'word',
+                          Icons.description_outlined,
+                          '导出 Word',
+                          'Export Word',
+                        ),
+                        entry(
+                          'mindmap',
+                          Icons.account_tree_outlined,
+                          '制作脑图',
+                          'Create Mind Map',
+                        ),
+                        entry(
+                          'save',
+                          Icons.bookmark_border_rounded,
+                          '保存',
+                          'Save',
+                        ),
+                      ];
+                    },
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: Center(
+                        child: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 16.5,
+                          color: paper.inkSubtle,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],

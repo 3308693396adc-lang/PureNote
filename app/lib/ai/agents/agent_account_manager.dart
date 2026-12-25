@@ -438,6 +438,8 @@ class AgentAccountManager extends ChangeNotifier {
       }
       if (updated.engine == AgentEngineKind.codex) {
         unawaited(adapter.prewarmCodex(updated).catchError((Object _) {}));
+      } else if (updated.engine == AgentEngineKind.agy) {
+        unawaited(adapter.prewarmAgy(updated).catchError((Object _) {}));
       }
     }
     if (persist) {
@@ -579,12 +581,21 @@ class AgentAccountManager extends ChangeNotifier {
         models = CliModelDiscoveryParser.fallbackCodexModels;
       }
 
+      var quotaWindows = acc.quotaWindows;
+      if (isAuth) {
+        final fetchedLimits = await adapter.readCodexRateLimits(acc);
+        if (fetchedLimits.isNotEmpty) {
+          quotaWindows = fetchedLimits;
+        }
+      }
+
       return acc.copyWith(
         status: isAuth
             ? AgentAuthStatus.authenticated
             : AgentAuthStatus.unauthenticated,
         statusDetail: isAuth ? '已授权' : '未登录',
         models: isAuth ? models : acc.models,
+        quotaWindows: isAuth ? quotaWindows : const [],
         lastRefreshedAt: now,
       );
     } catch (_) {

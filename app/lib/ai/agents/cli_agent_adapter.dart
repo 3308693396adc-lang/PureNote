@@ -589,9 +589,11 @@ class CliAgentAdapter {
   }) : runner = runner ?? const DefaultCliProcessRunner(),
        _enableCodexAppServer =
            enableCodexAppServer ??
-           (runner == null &&
+           ((runner == null || runner is DefaultCliProcessRunner) &&
                !kIsWeb &&
                (Platform.isWindows || Platform.isMacOS || Platform.isLinux));
+
+  bool get isCodexAppServerEnabled => _enableCodexAppServer;
 
   final Directory appDataDir;
   final CliProcessRunner runner;
@@ -600,6 +602,8 @@ class CliAgentAdapter {
   final bool _enableCodexAppServer;
 
   CodexAppServerPool? _codexAppServerPool;
+  final Map<String, _AgyResumableSession> _agySessions = {};
+  final Set<String> _agyServerWarmStarted = {};
 
   CodexAppServerPool _getCodexAppServerPool() => _codexAppServerPool ??=
       CodexAppServerPool(runner: runner, inactivityTimeout: inactivityTimeout);
@@ -668,9 +672,90 @@ class CliAgentAdapter {
     );
   }
 
+  /// Queries official Codex 5-hour & weekly rate limits over the warm app-server.
+  Future<List<AgentQuotaWindow>> readCodexRateLimits(
+    AgentAccount account,
+  ) async {
+    if (!_enableCodexAppServer || account.engine != AgentEngineKind.codex) {
+      return const [];
+    }
+    final exe = await runner.resolveExecutable(AgentEngineKind.codex);
+    if (exe == null || exe.isEmpty) return const [];
+    final workDir = await resolveWorkingDirectory();
+    return _getCodexAppServerPool().readRateLimits(
+      executable: exe,
+      account: account,
+      workingDirectory: workDir,
+    );
+  }
+
+  /// Starts the shared local `agy server` daemon once in the background so
+  /// subsequent AGY turns skip cold language-server startup.
+  Future<void> prewarmAgy(AgentAccount account) async {
+    if (!_enableCodexAppServer || account.engine != AgentEngineKind.agy) {
+      return;
+    }
+    final key =
+        '${account.id}::${account.useSystemHome ? 'sys' : account.homeDir}';
+    if (!_agyServerWarmStarted.add(key)) return;
+    final exe = await runner.resolveExecutable(AgentEngineKind.agy);
+    if (exe == null || exe.isEmpty) return;
+    try {
+      final env = await buildAccountEnvironment(account);
+      final sb = await ensureCleanSandboxDir();
+      final status = await runner
+          .run(
+            exe,
+            const ['server', 'status'],
+            workingDirectory: sb.path,
+            environment: env.isEmpty ? null : env,
+          )
+          .timeout(const Duration(seconds: 6));
+      if ('${status.stdout}'.toLowerCase().contains('running')) return;
+      await runner
+          .run(
+            exe,
+            const ['server', 'start'],
+            workingDirectory: sb.path,
+            environment: env.isEmpty ? null : env,
+          )
+          .timeout(const Duration(seconds: 12));
+    } catch (_) {
+      // Non-fatal: `agy` falls back cleanly to embedded server when needed.
+    }
+  }
+
   Future<void> dispose() async {
+    _agySessions.clear();
     await _codexAppServerPool?.dispose();
     _codexAppServerPool = null;
+  }
+
+  static List<String> _messageFingerprints(List<AiMessage> msgs) => [
+    for (final m in msgs) '${m.role}:${m.content.trim()}',
+  ];
+
+  String _agySessionKey({
+    required AgentAccount account,
+    required String modelArg,
+    required bool allowWriteFiles,
+    required String systemPrompt,
+  }) =>
+      '${account.id}|$modelArg|${allowWriteFiles ? 'rw' : 'ro'}|${systemPrompt.hashCode}';
+
+  String? _matchReusableAgyConversationId({
+    required String sessionKey,
+    required List<AiMessage> messages,
+  }) {
+    final cached = _agySessions[sessionKey];
+    if (cached == null || cached.conversationId.isEmpty) return null;
+    if (messages.length < 3 || messages.last.role != 'user') return null;
+    final prior = _messageFingerprints(messages.sublist(0, messages.length - 1));
+    if (prior.length != cached.fingerprints.length) return null;
+    for (var i = 0; i < prior.length; i++) {
+      if (prior[i] != cached.fingerprints[i]) return null;
+    }
+    return cached.conversationId;
   }
 
   Future<CliInvocationSpec> buildInvocation({
@@ -681,6 +766,7 @@ class CliAgentAdapter {
     String? systemPrompt,
     AiThinkingLevel? thinkingLevel,
     bool allowWriteFiles = false,
+    String? resumeAgyConversationId,
   }) async {
     final workDir = await resolveWorkingDirectory();
     final effectiveLevel = model.resolveThinkingLevel(thinkingLevel);
@@ -750,15 +836,20 @@ class CliAgentAdapter {
         );
 
       case AgentEngineKind.agy:
-        final fullPrompt = _formatTranscriptPrompt(
-          systemPrompt: effectiveSystem,
-          messages: messages,
-          maxChars: 24000,
-        );
+        final resuming =
+            resumeAgyConversationId != null &&
+            resumeAgyConversationId.trim().isNotEmpty;
+        final fullPrompt = resuming
+            ? messages.last.content.trim()
+            : _formatTranscriptPrompt(
+                systemPrompt: effectiveSystem,
+                messages: messages,
+                maxChars: 24000,
+              );
         final args = <String>[
           '--output-format',
           'stream-json',
-          '--disable-slash-commands',
+          if (resuming) ...['--resume', resumeAgyConversationId.trim()],
           if (!allowWriteFiles) ...[
             '--sandbox',
             '--mode',
@@ -843,181 +934,242 @@ class CliAgentAdapter {
       }
     }
 
-    final spec = await buildInvocation(
-      executable: executable,
-      account: account,
-      model: model,
-      messages: messages,
-      systemPrompt: systemPrompt,
-      thinkingLevel: thinkingLevel,
-      allowWriteFiles: allowWriteFiles,
-    );
-
-    final parser = _createParser(account.engine);
-    CliRunningProcess? process;
-    var killedByCancel = false;
-    var sawOutput = false;
-    var sawDone = false;
-    String? parserError;
-    final stderrBuf = StringBuffer();
-
-    Future<void> terminateProcess(CliRunningProcess proc) async {
-      try {
-        proc.kill(ProcessSignal.sigkill);
-      } catch (_) {}
-      if (Platform.isWindows && proc.pid > 0) {
-        try {
-          await Process.run('taskkill', ['/PID', '${proc.pid}', '/T', '/F']);
-        } catch (_) {}
-      }
+    String? agySessionKey;
+    String? resumeAgyConvId;
+    if (account.engine == AgentEngineKind.agy && !hasImages) {
+      unawaited(prewarmAgy(account));
+      final effectiveLevel = model.resolveThinkingLevel(thinkingLevel);
+      final effectiveSystem = _buildEffectiveSystemPrompt(
+        baseSystemPrompt: systemPrompt,
+        model: model,
+        effectiveLevel: effectiveLevel,
+        allowWriteFiles: allowWriteFiles,
+      );
+      agySessionKey = _agySessionKey(
+        account: account,
+        modelArg: model.resolveCliModelArg(effectiveLevel),
+        allowWriteFiles: allowWriteFiles,
+        systemPrompt: effectiveSystem,
+      );
+      resumeAgyConvId = _matchReusableAgyConversationId(
+        sessionKey: agySessionKey,
+        messages: messages,
+      );
     }
 
-    try {
-      if (token.isCancelled) throw const AiRequestCancelled();
-      process = await runner.start(
-        spec.executable,
-        spec.arguments,
-        workingDirectory: spec.workingDirectory,
-        environment: spec.environment.isEmpty ? null : spec.environment,
+    Future<void> runSingleShot({String? resumeConvId}) async {
+      final spec = await buildInvocation(
+        executable: executable,
+        account: account,
+        model: model,
+        messages: messages,
+        systemPrompt: systemPrompt,
+        thinkingLevel: thinkingLevel,
+        allowWriteFiles: allowWriteFiles,
+        resumeAgyConversationId: resumeConvId,
       );
 
-      final activeProcess = process;
-      unawaited(
-        token.whenCancelled.then((_) {
-          killedByCancel = true;
-          unawaited(terminateProcess(activeProcess));
-        }),
-      );
+      final parser = _createParser(account.engine);
+      CliRunningProcess? process;
+      var killedByCancel = false;
+      var sawOutput = false;
+      var sawDone = false;
+      final replyBuf = StringBuffer();
+      String? parserError;
+      final stderrBuf = StringBuffer();
 
-      if (spec.stdinText != null) {
-        activeProcess.stdin.add(utf8.encode(spec.stdinText!));
-        await activeProcess.stdin.flush();
+      Future<void> terminateProcess(CliRunningProcess proc) async {
+        try {
+          proc.kill(ProcessSignal.sigkill);
+        } catch (_) {}
+        if (Platform.isWindows && proc.pid > 0) {
+          try {
+            await Process.run('taskkill', ['/PID', '${proc.pid}', '/T', '/F']);
+          } catch (_) {}
+        }
       }
+
       try {
-        await activeProcess.stdin.close();
-      } catch (_) {}
+        if (token.isCancelled) throw const AiRequestCancelled();
+        process = await runner.start(
+          spec.executable,
+          spec.arguments,
+          workingDirectory: spec.workingDirectory,
+          environment: spec.environment.isEmpty ? null : spec.environment,
+        );
 
-      final stderrFuture = activeProcess.stderr
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .forEach((chunk) {
-            if (stderrBuf.length < 16 * 1024) {
-              stderrBuf.write(chunk);
-            }
-          });
+        final activeProcess = process;
+        unawaited(
+          token.whenCancelled.then((_) {
+            killedByCancel = true;
+            unawaited(terminateProcess(activeProcess));
+          }),
+        );
 
-      void consumeParsed(CliParsedLineResult res) {
-        if (res.errorMessage != null && res.errorMessage!.isNotEmpty) {
-          parserError = res.errorMessage;
+        if (spec.stdinText != null) {
+          activeProcess.stdin.add(utf8.encode(spec.stdinText!));
+          await activeProcess.stdin.flush();
         }
-        for (final delta in res.deltas) {
-          if (delta.content.isNotEmpty || delta.reasoning.isNotEmpty) {
-            sawOutput = true;
+        try {
+          await activeProcess.stdin.close();
+        } catch (_) {}
+
+        final stderrFuture = activeProcess.stderr
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .forEach((chunk) {
+              if (stderrBuf.length < 16 * 1024) {
+                stderrBuf.write(chunk);
+              }
+            });
+
+        void consumeParsed(CliParsedLineResult res) {
+          if (res.errorMessage != null && res.errorMessage!.isNotEmpty) {
+            parserError = res.errorMessage;
           }
-          if (delta.done) sawDone = true;
-          onDelta(delta);
+          for (final delta in res.deltas) {
+            if (delta.content.isNotEmpty) {
+              sawOutput = true;
+              replyBuf.write(delta.content);
+            }
+            if (delta.reasoning.isNotEmpty) {
+              sawOutput = true;
+            }
+            if (delta.done) sawDone = true;
+            onDelta(delta);
+          }
         }
-      }
 
-      final lineStream = activeProcess.stdout
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .transform(const LineSplitter())
-          .timeout(inactivityTimeout);
+        final lineStream = activeProcess.stdout
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .transform(const LineSplitter())
+            .timeout(inactivityTimeout);
 
-      await for (final line in lineStream) {
-        if (token.isCancelled) {
-          killedByCancel = true;
-          await terminateProcess(activeProcess);
+        await for (final line in lineStream) {
+          if (token.isCancelled) {
+            killedByCancel = true;
+            await terminateProcess(activeProcess);
+            throw const AiRequestCancelled();
+          }
+          consumeParsed(parser.parseLine(line));
+          if (sawDone && sawOutput) {
+            break;
+          }
+        }
+
+        if (token.isCancelled || killedByCancel) {
           throw const AiRequestCancelled();
         }
-        consumeParsed(parser.parseLine(line));
+
+        void rememberAgySessionIfApplicable() {
+          if (agySessionKey != null && parser is AgyStreamJsonParser) {
+            final cid = parser.conversationId;
+            if (cid != null && cid.isNotEmpty) {
+              _agySessions[agySessionKey] = _AgyResumableSession(
+                conversationId: cid,
+                fingerprints: [
+                  ..._messageFingerprints(messages),
+                  'assistant:${replyBuf.toString().trim()}',
+                ],
+              );
+            }
+          }
+        }
+
         if (sawDone && sawOutput) {
-          break;
+          rememberAgySessionIfApplicable();
+          unawaited(() async {
+            try {
+              await activeProcess.exitCode.timeout(
+                const Duration(seconds: 2),
+                onTimeout: () {
+                  unawaited(terminateProcess(activeProcess));
+                  return 0;
+                },
+              );
+            } catch (_) {}
+          }());
+          return;
+        }
+
+        await stderrFuture.catchError((_) {});
+        final exitCode = await activeProcess.exitCode.timeout(
+          const Duration(seconds: 15),
+          onTimeout: () {
+            unawaited(terminateProcess(activeProcess));
+            return -1;
+          },
+        );
+
+        if (token.isCancelled || killedByCancel) {
+          throw const AiRequestCancelled();
+        }
+
+        if (parserError != null && !sawOutput) {
+          throw StateError(_sanitizeCliError(account.engine, parserError!));
+        }
+
+        if (exitCode != 0 && !sawOutput) {
+          final errText = stderrBuf.toString().trim();
+          throw StateError(
+            _sanitizeCliError(
+              account.engine,
+              errText.isNotEmpty
+                  ? errText
+                  : '${account.engine.label} 进程异常退出 (code=$exitCode)',
+            ),
+          );
+        }
+
+        if (!sawDone) {
+          consumeParsed(parser.finish());
+        }
+        if (!sawDone && sawOutput) {
+          onDelta(const ChatDelta(done: true, finishReason: 'stop'));
+        }
+        if (!sawOutput) {
+          final errText = stderrBuf.toString().trim();
+          throw StateError(
+            _sanitizeCliError(
+              account.engine,
+              errText.isNotEmpty
+                  ? errText
+                  : '${account.engine.label} 未返回有效内容，请检查账号登录状态后重试。',
+            ),
+          );
+        }
+        rememberAgySessionIfApplicable();
+      } on TimeoutException {
+        if (process != null) {
+          await terminateProcess(process);
+        }
+        throw StateError('${account.engine.label} 响应超时，请稍后重试或降低思考程度。');
+      } catch (err) {
+        if (token.isCancelled || killedByCancel) {
+          throw const AiRequestCancelled();
+        }
+        rethrow;
+      } finally {
+        for (final path in spec.cleanupPaths) {
+          try {
+            final f = File(path);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
         }
       }
+    }
 
-      if (token.isCancelled || killedByCancel) {
-        throw const AiRequestCancelled();
-      }
-
-      if (sawDone && sawOutput) {
-        unawaited(() async {
-          try {
-            await activeProcess.exitCode.timeout(
-              const Duration(seconds: 2),
-              onTimeout: () {
-                unawaited(terminateProcess(activeProcess));
-                return 0;
-              },
-            );
-          } catch (_) {}
-        }());
+    if (resumeAgyConvId != null && agySessionKey != null) {
+      try {
+        await runSingleShot(resumeConvId: resumeAgyConvId);
         return;
-      }
-
-      await stderrFuture.catchError((_) {});
-      final exitCode = await activeProcess.exitCode.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () {
-          unawaited(terminateProcess(activeProcess));
-          return -1;
-        },
-      );
-
-      if (token.isCancelled || killedByCancel) {
-        throw const AiRequestCancelled();
-      }
-
-      if (parserError != null && !sawOutput) {
-        throw StateError(_sanitizeCliError(account.engine, parserError!));
-      }
-
-      if (exitCode != 0 && !sawOutput) {
-        final errText = stderrBuf.toString().trim();
-        throw StateError(
-          _sanitizeCliError(
-            account.engine,
-            errText.isNotEmpty
-                ? errText
-                : '${account.engine.label} 进程异常退出 (code=$exitCode)',
-          ),
-        );
-      }
-
-      if (!sawDone) {
-        consumeParsed(parser.finish());
-      }
-      if (!sawDone && sawOutput) {
-        onDelta(const ChatDelta(done: true, finishReason: 'stop'));
-      }
-      if (!sawOutput) {
-        final errText = stderrBuf.toString().trim();
-        throw StateError(
-          _sanitizeCliError(
-            account.engine,
-            errText.isNotEmpty
-                ? errText
-                : '${account.engine.label} 未返回有效内容，请检查账号登录状态后重试。',
-          ),
-        );
-      }
-    } on TimeoutException {
-      if (process != null) {
-        await terminateProcess(process);
-      }
-      throw StateError('${account.engine.label} 响应超时，请稍后重试或降低思考程度。');
-    } catch (err) {
-      if (token.isCancelled || killedByCancel) {
-        throw const AiRequestCancelled();
-      }
-      rethrow;
-    } finally {
-      for (final path in spec.cleanupPaths) {
-        try {
-          final f = File(path);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
+      } on AiRequestCancelled {
+        _agySessions.remove(agySessionKey);
+        rethrow;
+      } catch (_) {
+        _agySessions.remove(agySessionKey);
       }
     }
+    await runSingleShot();
   }
 
   CliStreamLineParser _createParser(AgentEngineKind engine) => switch (engine) {
@@ -1179,4 +1331,14 @@ class CliAgentAdapter {
         ? '${firstLine.substring(0, 180)}…'
         : firstLine;
   }
+}
+
+class _AgyResumableSession {
+  const _AgyResumableSession({
+    required this.conversationId,
+    required this.fingerprints,
+  });
+
+  final String conversationId;
+  final List<String> fingerprints;
 }

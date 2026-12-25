@@ -17,6 +17,8 @@ import 'package:recording/ai/deepseek_client.dart';
 import 'package:recording/ai/local_llm/llm_model_registry.dart';
 import 'package:recording/cloud/purenote_mirror_service.dart';
 import 'package:recording/editor/vault_server.dart';
+import 'package:recording/projects/chat_store.dart';
+import 'package:recording/projects/project_store.dart';
 import 'package:recording/secrets/secret_store.dart';
 import 'package:recording/settings/app_settings.dart';
 import 'package:recording/state/app_host.dart';
@@ -28,6 +30,7 @@ import 'package:recording/theme/app_theme.dart';
 import 'package:recording/theme/glass_surface.dart';
 import 'package:recording/ui/ai_brand_icon.dart';
 import 'package:recording/ui/ai_panel.dart';
+import 'package:recording/ui/ai_usage_badge.dart';
 import 'package:recording/ui/remote_agents_settings_page.dart';
 import 'package:recording/ui/settings_page.dart';
 import 'package:recording/vault/directory_vault_fs.dart';
@@ -238,7 +241,10 @@ claude-sonnet-5-5-low    Claude Sonnet 5.5 (Low)
         return ProcessResult(
           1,
           0,
-          'Model\tWindow\tRemaining\tResets\nGemini Models\tFive Hour\t92%\t2026-12-25T15:00:00Z\n',
+          'Gemini Models\tWeekly Limit Remaining\t61%\t2026-12-27T15:14:06Z\n'
+          'Gemini Models\tFive Hour Limit Remaining\t97%\t2026-12-25T14:36:30Z\n'
+          'Claude and GPT models\tWeekly Limit Remaining\t5%\t2026-12-29T14:11:48Z\n'
+          'Claude and GPT models\tFive Hour Limit Remaining\t100%\t\n',
           '',
         );
       }
@@ -260,11 +266,17 @@ claude-sonnet-5-5-low    Claude Sonnet 5.5 (Low)
   }) async {
     invocations.add((executable: executable, args: args, env: environment));
     if (executable.endsWith('agy')) {
+      final resumed = args.contains('--resume');
       return _FakeRunningProcess(
         stdoutLines: [
           jsonEncode({
+            'event': 'init',
+            'conversation_id': 'conv-agy-cached-001',
+          }),
+          jsonEncode({
             'event': 'step_update',
             'step_update': {
+              'conversation_id': 'conv-agy-cached-001',
               'step_type': 'thought',
               'text_delta': '先确认权限并读取内容',
             },
@@ -272,15 +284,29 @@ claude-sonnet-5-5-low    Claude Sonnet 5.5 (Low)
           jsonEncode({
             'event': 'step_update',
             'step_update': {
+              'conversation_id': 'conv-agy-cached-001',
               'step_type': 'agent_response',
               'text_delta': '来自电脑 AGY 的流式回复',
+              'usage': {
+                'input_tokens': resumed ? 2400 : 22000,
+                'output_tokens': 30,
+                'cache_read_tokens': resumed ? 20500 : 0,
+                'total_tokens': resumed ? 2430 : 22030,
+              },
             },
           }),
           jsonEncode({
             'event': 'result',
             'result': {
+              'conversation_id': 'conv-agy-cached-001',
               'status': 'SUCCESS',
               'response': '来自电脑 AGY 的流式回复',
+              'usage': {
+                'input_tokens': resumed ? 24400 : 22000,
+                'output_tokens': 30,
+                'cache_read_tokens': resumed ? 20500 : 0,
+                'total_tokens': resumed ? 24430 : 22030,
+              },
             },
           }),
         ],
@@ -946,6 +972,321 @@ claude-sonnet-5-5-low    Claude Sonnet 5.5 (Low)
         await tester.runAsync(() async {
           await agentManager.bridgeServer?.stop();
         });
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    test(
+      '4) AGY --resume session cache hits cache_read_tokens, dual 5h/weekly quotas resolve per model family, and ProjectStore persists ChatGPT-style materials & sourceOnly mode',
+      () async {
+        final fakeRunner = _FakeCliRunner();
+        final adapter = CliAgentAdapter(
+          appDataDir: supportDir,
+          runner: fakeRunner,
+          enableCodexAppServer: false,
+        );
+        final acc = agentManager.readyAccountsFor(AgentEngineKind.agy).first;
+        final geminiPair = acc.quotaPairForModel('gemini-4-neon');
+        expect(geminiPair.fiveHour?.remainingPercent, 97);
+        expect(geminiPair.weekly?.remainingPercent, 61);
+        final claudePair = acc.quotaPairForModel('claude-opus-5-5');
+        expect(claudePair.fiveHour?.remainingPercent, 100);
+        expect(claudePair.weekly?.remainingPercent, 5);
+        expect(acc.quotaSummary, contains('5h 97%'));
+        expect(acc.quotaSummary, contains('周 61%'));
+
+        // Turn 1 starts fresh AGY conversation and captures conversation_id.
+        Map<String, dynamic>? usage1;
+        await adapter.streamChat(
+          account: acc,
+          model: acc.models.first,
+          messages: const [AiMessage(role: 'user', content: '第一句')],
+          onDelta: (d) {
+            if (d.usage != null) usage1 = d.usage;
+          },
+        );
+        expect(fakeRunner.invocations.last.args, isNot(contains('--resume')));
+        expect(usage1?['cached'], 0);
+
+        // Turn 2 on same conversation automatically passes --resume conv-agy-cached-001
+        // and reports real cache_read_tokens!
+        Map<String, dynamic>? usage2;
+        await adapter.streamChat(
+          account: acc,
+          model: acc.models.first,
+          messages: const [
+            AiMessage(role: 'user', content: '第一句'),
+            AiMessage(role: 'assistant', content: '来自电脑 AGY 的流式回复'),
+            AiMessage(role: 'user', content: '第二句'),
+          ],
+          onDelta: (d) {
+            if (d.usage != null) usage2 = d.usage;
+          },
+        );
+        expect(fakeRunner.invocations.last.args, contains('--resume'));
+        expect(
+          fakeRunner.invocations.last.args,
+          contains('conv-agy-cached-001'),
+        );
+        expect(usage2?['cached'], 20500);
+        expect(usage2?['input'], 22900);
+
+        // Default desktop runner enables persistent Codex app-server / AGY prewarm,
+        // while fake runners stay disabled unless explicitly opted in.
+        final defaultDesktopAdapter = CliAgentAdapter(
+          appDataDir: Directory(vaultDir.path),
+          runner: const DefaultCliProcessRunner(),
+        );
+        expect(defaultDesktopAdapter.isCodexAppServerEnabled, isTrue);
+        expect(adapter.isCodexAppServerEnabled, isFalse);
+
+        // Codex JSONL parser also preserves cached_input_tokens.
+        final codexParser = CodexJsonlParser();
+        final codexRes = codexParser.parseLine(
+          jsonEncode({
+            'type': 'turn.completed',
+            'usage': {
+              'input_tokens': 18000,
+              'cached_input_tokens': 15200,
+              'output_tokens': 90,
+            },
+          }),
+        );
+        expect(codexRes.deltas.single.usage?['cached'], 15200);
+
+        // ProjectStore persists ChatGPT-style instructions, sourceOnly mode & imported materials.
+        final store = ProjectStore(repo);
+        final created = await store.createProject(
+          '临床专题',
+          instructions: '请用简洁临床要点回答',
+          sourceOnly: true,
+        );
+        await store.addProjectMaterial(
+          projectId: created.id,
+          name: '心衰指南.md',
+          textContent: '射血分数降低型心衰优先使用四联方案。',
+        );
+        final reloaded = await store.readProject(created.id);
+        expect(reloaded.instructions, '请用简洁临床要点回答');
+        expect(reloaded.sourceOnly, isTrue);
+        expect(reloaded.materials, hasLength(1));
+        expect(reloaded.materials.single.name, '心衰指南.md');
+        final ctxText = await store.readProjectMaterialsContext(reloaded);
+        expect(ctxText, contains('四联方案'));
+
+        final toggled = await store.updateProjectConfig(
+          created.id,
+          sourceOnly: false,
+        );
+        expect(toggled.sourceOnly, isFalse);
+      },
+    );
+
+    testWidgets(
+      '5) AiPanel hides per-message token badges, shows bottom-right context + 5h/weekly quota pill & popover, simplifies Projects bar, and batch-deletes general chats',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1240, 840);
+        await tester.binding.setSurfaceSize(const Size(1240, 840));
+        addTearDown(() async {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          await tester.binding.setSurfaceSize(null);
+        });
+
+        await tester.runAsync(() async {
+          const scope = LegacyChatScope();
+          await saveScopedChat(repo, scope, {
+            'id': 'gen_chat_1',
+            'schema': 1,
+            'title': '无用普通对话一',
+            'updated': DateTime.now().toIso8601String(),
+            'messages': [
+              {'id': 'u1', 'role': 'user', 'content': '你好呀'},
+              {
+                'id': 'a1',
+                'role': 'assistant',
+                'content': '你好！有什么可以帮你？',
+                'modelId': 'agent:local:agy:agy_system:gemini-4-neon',
+                'modelLabel': 'Gemini Neon',
+                'aiUsage': {
+                  'input': 22900,
+                  'output': 45,
+                  'cached': 20500,
+                  'total': 22945,
+                  'reported': 1,
+                  'missing': 0,
+                  'unpriced': 1,
+                  'minCny': 0.0,
+                  'maxCny': 0.0,
+                },
+              },
+            ],
+          });
+          await saveScopedChat(repo, scope, {
+            'id': 'gen_chat_2',
+            'schema': 1,
+            'title': '无用普通对话二',
+            'updated': DateTime.now()
+                .subtract(const Duration(minutes: 10))
+                .toIso8601String(),
+            'messages': [
+              {'id': 'u2', 'role': 'user', 'content': '第二条普通对话'},
+              {'id': 'a2', 'role': 'assistant', 'content': '回复二'},
+            ],
+          });
+          await writeChatPointer(repo, scope, 'gen_chat_1', {});
+          final pStore = ProjectStore(repo);
+          await pStore.createProject('未来', sourceOnly: false);
+          await library.refresh();
+        });
+
+        settings.activeChatModelId = 'agent:local:agy:agy_system:gemini-4-neon';
+
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            wrap(Scaffold(body: AiPanel(host: host, onClose: () {}))),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        });
+        await tester.pumpAndSettle();
+
+        if (find
+            .byKey(const ValueKey('ai-user-bubble-u1'))
+            .evaluate()
+            .isEmpty) {
+          final historyItem = find.byKey(
+            const ValueKey('ai-history-item-gen_chat_1'),
+          );
+          final otherItem = find.byKey(
+            const ValueKey('ai-history-other-gen_chat_1'),
+          );
+          final target = historyItem.evaluate().isNotEmpty
+              ? historyItem
+              : otherItem;
+          expect(target, findsOneWidget);
+          await tester.runAsync(() async {
+            await tester.tap(target);
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          });
+          await tester.pumpAndSettle();
+        }
+
+        // 1) Per-message token/cost badge is completely hidden for distraction-free reading.
+        expect(find.byType(AiUsageBadge), findsNothing);
+        expect(find.textContaining('费用未知'), findsNothing);
+        expect(find.byKey(const ValueKey('ai-user-bubble-u1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('ai-response-quick-copy-a1')), findsOneWidget);
+
+        // 2) Bottom-right composer pill displays context ring % AND both 5h & weekly quotas!
+        final quotaPill = find.byKey(const ValueKey('ai-composer-quota-pill'));
+        expect(quotaPill, findsOneWidget);
+        expect(
+          find.descendant(of: quotaPill, matching: find.textContaining('5h 97%')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: quotaPill, matching: find.textContaining('周 61%')),
+          findsOneWidget,
+        );
+
+        await tester.tap(quotaPill);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('ai-quota-popover')), findsOneWidget);
+        expect(find.textContaining('缓存命中'), findsOneWidget);
+        expect(find.textContaining('5 小时额度'), findsWidgets);
+        expect(find.textContaining('每周额度'), findsWidgets);
+        // Dismiss quota popover.
+        await tester.tapAt(const Offset(20, 20));
+        await tester.pumpAndSettle();
+
+        // 3) Batch-delete all general chats in left history drawer.
+        final batchToggle = find.byKey(
+          const ValueKey('ai-history-batch-toggle'),
+        );
+        expect(batchToggle, findsOneWidget);
+        await tester.tap(batchToggle);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('ai-history-select-general')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('ai-history-batch-delete')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('删除 (2)'));
+        await tester.pump();
+        // Advance multi-step real dart:io moves into trash + pointer update across FakeAsync/real event loop turns.
+        for (var i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+          if (find
+                  .byKey(const ValueKey('ai-history-item-gen_chat_1'))
+                  .evaluate()
+                  .isEmpty &&
+              find
+                  .byKey(const ValueKey('ai-history-item-gen_chat_2'))
+                  .evaluate()
+                  .isEmpty) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('ai-history-item-gen_chat_1')), findsNothing);
+        expect(find.byKey(const ValueKey('ai-history-item-gen_chat_2')), findsNothing);
+        await tester.runAsync(() async {
+          expect(await repo.fs.exists('.recording/chats/gen_chat_1.json'), isFalse);
+          expect(await repo.fs.exists('.recording/chats/gen_chat_2.json'), isFalse);
+        });
+
+        // 4) Switch to project '未来' -> clean GPT project bar (no '综合' or '+ 教材').
+        await tester.tap(find.byKey(const ValueKey('ai-project-switcher')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('未来').last);
+        await tester.pump();
+        final sourceOnlyToggle = find.byKey(
+          const ValueKey('ai-project-source-only-toggle'),
+        );
+        for (var i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+          if (sourceOnlyToggle.evaluate().isNotEmpty &&
+              tester.widget<FilterChip>(sourceOnlyToggle).onSelected != null) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('ai-project-materials-btn')),
+          findsOneWidget,
+        );
+        expect(sourceOnlyToggle, findsOneWidget);
+        expect(tester.widget<FilterChip>(sourceOnlyToggle).onSelected, isNotNull);
+        expect(find.text('综合'), findsNothing);
+        expect(find.text('教材'), findsNothing);
+
+        await tester.tap(sourceOnlyToggle);
+        await tester.pump();
+        for (var i = 0; i < 60; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+          if (find.text('仅根据资料').evaluate().isNotEmpty) break;
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('仅根据资料'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },

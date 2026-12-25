@@ -190,7 +190,11 @@ class ProjectStore {
     }
   }
 
-  Future<Project> createProject(String name) => _mutate(() async {
+  Future<Project> createProject(
+    String name, {
+    String instructions = '',
+    bool sourceOnly = false,
+  }) => _mutate(() async {
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw const FormatException("Project name cannot be empty");
@@ -204,6 +208,9 @@ class ProjectStore {
       created: now,
       updated: now,
       folders: [],
+      instructions: instructions.trim(),
+      sourceOnly: sourceOnly,
+      materials: const [],
     );
     await _ensureDirs();
     await repo.fs.writeStringAtomic(
@@ -214,6 +221,118 @@ class ProjectStore {
     await _writeRegistry([...ids, project.id]);
     return project;
   });
+
+  /// Updates ChatGPT-style project preferences (name, custom instructions, source-only mode).
+  Future<Project> updateProjectConfig(
+    String id, {
+    String? name,
+    String? instructions,
+    bool? sourceOnly,
+  }) => _mutate(() async {
+    final project = await readProject(id);
+    final nextName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : project.name;
+    final next = project.copyWith(
+      name: nextName,
+      instructions: instructions != null ? instructions.trim() : project.instructions,
+      sourceOnly: sourceOnly ?? project.sourceOnly,
+      updated: DateTime.now(),
+    );
+    await repo.fs.writeStringAtomic(
+      _projectPath(id),
+      jsonEncode(next.toJson()),
+    );
+    return next;
+  });
+
+  /// Stores an imported text/markdown/extracted material inside `.recording/projects/<id>/materials/`.
+  Future<Project> addProjectMaterial({
+    required String projectId,
+    required String name,
+    required String textContent,
+  }) => _mutate(() async {
+    final project = await readProject(projectId);
+    final cleanName = name.trim().isEmpty ? 'material.txt' : name.trim();
+    final matId = 'mat_${newId()}';
+    final safeFile = cleanName.replaceAll(RegExp(r'[^a-zA-Z0-9._\-\u4e00-\u9fff]'), '_');
+    final materialsDir = '${_projectDir(projectId)}/materials';
+    final relPath = '$materialsDir/${matId}_$safeFile.txt';
+    await repo.fs.ensureDir(materialsDir);
+    final trimmedContent = textContent.trim();
+    await repo.fs.writeStringAtomic(relPath, trimmedContent);
+    final preview = trimmedContent.length > 140
+        ? '${trimmedContent.substring(0, 140)}…'
+        : trimmedContent;
+    final mat = ProjectMaterial(
+      id: matId,
+      name: cleanName,
+      relativePath: relPath,
+      sizeBytes: utf8.encode(trimmedContent).length,
+      addedAt: DateTime.now(),
+      extractedPreview: preview,
+    );
+    final next = project.copyWith(
+      materials: [...project.materials, mat],
+      updated: DateTime.now(),
+    );
+    await repo.fs.writeStringAtomic(
+      _projectPath(projectId),
+      jsonEncode(next.toJson()),
+    );
+    return next;
+  });
+
+  Future<Project> removeProjectMaterial({
+    required String projectId,
+    required String materialId,
+  }) => _mutate(() async {
+    final project = await readProject(projectId);
+    final target = project.materials.where((m) => m.id == materialId).firstOrNull;
+    if (target != null && await repo.fs.exists(target.relativePath)) {
+      try {
+        await repo.fs.delete(target.relativePath);
+      } catch (_) {}
+    }
+    final next = project.copyWith(
+      materials: project.materials.where((m) => m.id != materialId).toList(),
+      updated: DateTime.now(),
+    );
+    await repo.fs.writeStringAtomic(
+      _projectPath(projectId),
+      jsonEncode(next.toJson()),
+    );
+    return next;
+  });
+
+  /// Loads concatenated project materials bounded by [maxChars] for prompt grounding.
+  Future<String> readProjectMaterialsContext(
+    Project project, {
+    int maxChars = 16000,
+  }) async {
+    if (project.materials.isEmpty) return '';
+    final buf = StringBuffer();
+    for (final mat in project.materials) {
+      if (buf.length >= maxChars) break;
+      String body = '';
+      try {
+        if (await repo.fs.exists(mat.relativePath)) {
+          body = (await repo.fs.readString(mat.relativePath)).trim();
+        }
+      } catch (_) {}
+      if (body.isEmpty) body = mat.extractedPreview.trim();
+      if (body.isEmpty) continue;
+      final remaining = maxChars - buf.length - 64;
+      if (remaining <= 0) break;
+      final clipped = body.length > remaining
+          ? '${body.substring(0, remaining)}\n...(已截断)'
+          : body;
+      buf.writeln('### 资料：${mat.name}');
+      buf.writeln(clipped);
+      buf.writeln();
+    }
+    return buf.toString().trim();
+  }
 
   Future<Project> renameProject(String id, String name) => _mutate(() async {
     final project = await readProject(id);

@@ -370,7 +370,7 @@ void main() {
         final dialogFinder = find.byType(AlertDialog);
         expect(dialogFinder, findsOneWidget);
         final fieldFinder = find.descendant(
-          of: dialogFinder,
+          of: find.byKey(const ValueKey('project-create-name-input')),
           matching: find.byType(TextField),
         );
         await tester.enterText(fieldFinder, '临床科研');

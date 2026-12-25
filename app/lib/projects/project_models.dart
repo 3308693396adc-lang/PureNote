@@ -94,6 +94,51 @@ class ProjectFolder {
   };
 }
 
+/// One reference material file attached directly to a ChatGPT-style AI Project.
+class ProjectMaterial {
+  const ProjectMaterial({
+    required this.id,
+    required this.name,
+    required this.relativePath,
+    required this.sizeBytes,
+    required this.addedAt,
+    this.extractedPreview = '',
+  });
+
+  final String id;
+  final String name;
+  final String relativePath;
+  final int sizeBytes;
+  final DateTime addedAt;
+  final String extractedPreview;
+
+  static ProjectMaterial? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final json = Map<String, dynamic>.from(value);
+    final id = '${json['id'] ?? ''}'.trim();
+    final name = '${json['name'] ?? ''}'.trim();
+    final rel = '${json['relativePath'] ?? ''}'.trim();
+    if (id.isEmpty || name.isEmpty || rel.isEmpty) return null;
+    return ProjectMaterial(
+      id: id,
+      name: name,
+      relativePath: rel,
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      addedAt: _date(json['addedAt'], DateTime.fromMillisecondsSinceEpoch(0)),
+      extractedPreview: '${json['extractedPreview'] ?? ''}',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'relativePath': relativePath,
+    'sizeBytes': sizeBytes,
+    'addedAt': addedAt.toIso8601String(),
+    if (extractedPreview.isNotEmpty) 'extractedPreview': extractedPreview,
+  };
+}
+
 class Project {
   Project({
     required this.id,
@@ -105,6 +150,9 @@ class Project {
     required this.folders,
     this.activeFolderId,
     this.lastChatId,
+    this.instructions = '',
+    this.sourceOnly = false,
+    this.materials = const [],
     this.schema = 1,
     Map<String, dynamic>? extra,
   }) : extra = extra ?? {};
@@ -118,6 +166,9 @@ class Project {
   final List<ProjectFolder> folders;
   final String? activeFolderId;
   final String? lastChatId;
+  final String instructions;
+  final bool sourceOnly;
+  final List<ProjectMaterial> materials;
   final int schema;
   final Map<String, dynamic> extra;
 
@@ -136,6 +187,9 @@ class Project {
     bool clearActiveFolder = false,
     String? lastChatId,
     bool clearLastChat = false,
+    String? instructions,
+    bool? sourceOnly,
+    List<ProjectMaterial>? materials,
   }) => Project(
     id: id,
     name: name ?? this.name,
@@ -148,6 +202,9 @@ class Project {
         ? null
         : (activeFolderId ?? this.activeFolderId),
     lastChatId: clearLastChat ? null : (lastChatId ?? this.lastChatId),
+    instructions: instructions ?? this.instructions,
+    sourceOnly: sourceOnly ?? this.sourceOnly,
+    materials: materials ?? this.materials,
     schema: schema,
     extra: Map.of(extra),
   );
@@ -180,6 +237,14 @@ class Project {
         if (folder != null) folders.add(folder);
       }
     }
+    final materials = <ProjectMaterial>[];
+    final rawMaterials = json['materials'];
+    if (rawMaterials is List) {
+      for (final raw in rawMaterials) {
+        final mat = ProjectMaterial.fromJson(raw);
+        if (mat != null) materials.add(mat);
+      }
+    }
     final extra = Map<String, dynamic>.from(json)
       ..remove('schema')
       ..remove('kind')
@@ -191,7 +256,10 @@ class Project {
       ..remove('updated')
       ..remove('folders')
       ..remove('activeFolderId')
-      ..remove('lastChatId');
+      ..remove('lastChatId')
+      ..remove('instructions')
+      ..remove('sourceOnly')
+      ..remove('materials');
     return Project(
       id: id,
       name: json['name'] is String ? json['name'] as String : '',
@@ -206,6 +274,11 @@ class Project {
       lastChatId: json['lastChatId'] is String
           ? json['lastChatId'] as String
           : null,
+      instructions: json['instructions'] is String
+          ? json['instructions'] as String
+          : '',
+      sourceOnly: json['sourceOnly'] == true,
+      materials: materials,
       extra: extra,
     );
   }
@@ -223,5 +296,9 @@ class Project {
     'folders': folders.map((folder) => folder.toJson()).toList(),
     'activeFolderId': ?activeFolderId,
     'lastChatId': ?lastChatId,
+    if (instructions.trim().isNotEmpty) 'instructions': instructions.trim(),
+    if (sourceOnly) 'sourceOnly': true,
+    if (materials.isNotEmpty)
+      'materials': materials.map((m) => m.toJson()).toList(),
   };
 }

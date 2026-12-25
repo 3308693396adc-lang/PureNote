@@ -1,5 +1,5 @@
 {
-  "last_allocated": 228,
+  "last_allocated": 230,
   "builds": [
     {
       "version": "1.0.0",
@@ -1382,6 +1382,18 @@
       "code": 228,
       "status": "reserved_candidate",
       "utc": "2026-12-25T09:25:42.761176+00:00"
+    },
+    {
+      "version": "1.0.11",
+      "code": 229,
+      "status": "reserved_candidate",
+      "utc": "2026-12-25T10:40:15.152401+00:00"
+    },
+    {
+      "version": "1.0.11",
+      "code": 230,
+      "status": "reserved_candidate",
+      "utc": "2026-12-25T10:52:32.907976+00:00"
     }
   ]
 }

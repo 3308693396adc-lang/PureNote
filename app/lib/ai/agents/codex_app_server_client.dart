@@ -66,6 +66,26 @@ class CodexAppServerPool {
     }
   }
 
+  Future<List<AgentQuotaWindow>> readRateLimits({
+    required String executable,
+    required AgentAccount account,
+    required String workingDirectory,
+  }) async {
+    if (_disposed || account.engine != AgentEngineKind.codex) {
+      return const [];
+    }
+    final session = _getOrCreateSession(
+      executable: executable,
+      account: account,
+      workingDirectory: workingDirectory,
+    );
+    try {
+      return await session.readRateLimits();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<void> streamChat({
     required String executable,
     required AgentAccount account,
@@ -212,6 +232,51 @@ class _CodexAppServerSession {
   }
 
   Future<void> ensureInitialized() => _enqueue(() => _ensureInitializedLocked());
+
+  Future<List<AgentQuotaWindow>> readRateLimits() => _enqueue(() async {
+    await _ensureInitializedLocked();
+    final resp = await _sendRpcLocked(
+      'account/rateLimits/read',
+      const <String, dynamic>{},
+      timeout: const Duration(seconds: 10),
+    );
+    final result = resp['result'];
+    if (result is! Map) return const [];
+    final rl = result['rateLimits'];
+    if (rl is! Map) return const [];
+    final out = <AgentQuotaWindow>[];
+    void parseWindow(Object? raw, String fallbackLabel) {
+      if (raw is! Map) return;
+      final used = (raw['usedPercent'] as num?)?.round();
+      if (used == null) return;
+      final remaining = (100 - used).clamp(0, 100);
+      final mins = (raw['windowDurationMins'] as num?)?.toInt() ?? 0;
+      final label = mins > 0 && mins <= 360
+          ? 'Five Hour Limit Remaining'
+          : (mins >= 5000 ? 'Weekly Limit Remaining' : fallbackLabel);
+      DateTime? resetsAt;
+      final resetSec = (raw['resetsAt'] as num?)?.toInt();
+      if (resetSec != null && resetSec > 0) {
+        resetsAt = DateTime.fromMillisecondsSinceEpoch(
+          resetSec * 1000,
+          isUtc: true,
+        );
+      }
+      out.add(
+        AgentQuotaWindow(
+          group: 'Codex',
+          label: label,
+          remainingPercent: remaining,
+          resetsAt: resetsAt,
+        ),
+      );
+    }
+
+    parseWindow(rl['primary'], 'Five Hour Limit Remaining');
+    parseWindow(rl['secondary'], 'Weekly Limit Remaining');
+    _touchIdleTimer();
+    return out;
+  });
 
   Future<void> _ensureInitializedLocked() async {
     if (_disposed) throw StateError('Codex app-server 会话已关闭');
@@ -540,11 +605,27 @@ class _CodexAppServerSession {
         if (method == 'thread/tokenUsage/updated') {
           final u = params['tokenUsage'];
           final last = u is Map ? (u['last'] ?? u['total']) : null;
+          final ctxWindow = u is Map
+              ? ((u['modelContextWindow'] as num?)?.toInt() ??
+                    (u['contextWindow'] as num?)?.toInt() ??
+                    0)
+              : 0;
           if (last is Map) {
             final inp = (last['inputTokens'] as num?)?.toInt() ?? 0;
             final out = (last['outputTokens'] as num?)?.toInt() ?? 0;
+            final cached =
+                (last['cachedInputTokens'] as num?)?.toInt() ??
+                (last['cached_input_tokens'] as num?)?.toInt() ??
+                0;
             final tot = (last['totalTokens'] as num?)?.toInt() ?? (inp + out);
-            latestUsage = {'input': inp, 'output': out, 'total': tot};
+            latestUsage = {
+              'input': inp,
+              'output': out,
+              'total': tot,
+              'cached': cached,
+              'contextTokens': inp,
+              if (ctxWindow > 0) 'contextWindow': ctxWindow,
+            };
           }
           return;
         }

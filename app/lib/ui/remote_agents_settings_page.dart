@@ -651,6 +651,36 @@ class _RemoteAgentsSettingsPageState extends State<RemoteAgentsSettingsPage> {
                 ),
             ],
           ),
+          if (ready && account.quotaWindows.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final q in account.quotaWindows)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      color: paper.menuActiveFill.withValues(alpha: 0.72),
+                    ),
+                    child: Text(
+                      '${q.group.contains('Claude') ? 'Claude ' : (q.group.contains('Gemini') ? 'Gemini ' : '')}${q.shortKindLabel(zh: zh)} ${q.remainingPercent}%',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: q.remainingPercent <= 15
+                            ? const Color(0xFFDC2626)
+                            : paper.inkMuted,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           if (err != null && err.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(

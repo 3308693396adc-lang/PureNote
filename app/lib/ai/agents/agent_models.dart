@@ -92,6 +92,39 @@ class AgentQuotaWindow {
   final int remainingPercent;
   final DateTime? resetsAt;
 
+  bool get isFiveHour {
+    final l = label.toLowerCase();
+    return l.contains('five') || l.contains('5h') || l.contains('5 hour') || l.contains('5 小时');
+  }
+
+  bool get isWeekly {
+    final l = label.toLowerCase();
+    return l.contains('week') || l.contains('周');
+  }
+
+  String shortKindLabel({required bool zh}) {
+    if (isFiveHour) return '5h';
+    if (isWeekly) return zh ? '周' : '7d';
+    return label;
+  }
+
+  String resetCountdown({required bool zh, DateTime? now}) {
+    final target = resetsAt;
+    if (target == null) return '';
+    final diff = target.toUtc().difference((now ?? DateTime.now()).toUtc());
+    if (diff.isNegative) return zh ? '即将重置' : 'resetting';
+    final days = diff.inDays;
+    final hours = diff.inHours % 24;
+    final mins = diff.inMinutes % 60;
+    if (days > 0) {
+      return zh ? '$days天${hours}h后重置' : 'resets in ${days}d ${hours}h';
+    }
+    if (hours > 0) {
+      return zh ? '${hours}h${mins}m后重置' : 'resets in ${hours}h ${mins}m';
+    }
+    return zh ? '${mins}m后重置' : 'resets in ${mins}m';
+  }
+
   Map<String, dynamic> toJson() => {
     'group': group,
     'label': label,
@@ -320,43 +353,104 @@ class AgentAccount {
     return useSystemHome ? '主账号' : '${engine.label} 账号';
   }
 
-  /// Concise one-line quota summary (e.g. `Gemini 76% · Claude 100%`).
+  /// Resolves the best matching `(fiveHour, weekly)` quota pair for a given [modelSlug].
+  /// For AGY, Claude/GPT models map to the `Claude and GPT` quota group while Gemini
+  /// models map to `Gemini Models`; for Codex, maps to the primary 5h & secondary weekly windows.
+  ({AgentQuotaWindow? fiveHour, AgentQuotaWindow? weekly, String groupLabel})
+  quotaPairForModel(String? modelSlug) {
+    if (quotaWindows.isEmpty) {
+      return (fiveHour: null, weekly: null, groupLabel: '');
+    }
+    final probe = (modelSlug ?? '').toLowerCase();
+    final wantClaudeGpt =
+        probe.contains('claude') ||
+        probe.contains('opus') ||
+        probe.contains('sonnet') ||
+        probe.contains('haiku') ||
+        probe.contains('gpt') ||
+        probe.contains('codex');
+    final wantGemini =
+        probe.contains('gemini') ||
+        probe.contains('helium') ||
+        probe.contains('neon') ||
+        probe.contains('carbon') ||
+        probe.contains('hydrogen') ||
+        probe.contains('orchestrator');
+
+    List<AgentQuotaWindow> scoped = const [];
+    if (wantClaudeGpt) {
+      scoped = quotaWindows
+          .where((w) {
+            final g = w.group.toLowerCase();
+            return g.contains('claude') || g.contains('gpt') || g.contains('codex');
+          })
+          .toList(growable: false);
+    } else if (wantGemini) {
+      scoped = quotaWindows
+          .where((w) => w.group.toLowerCase().contains('gemini'))
+          .toList(growable: false);
+    }
+    final pool = scoped.isNotEmpty ? scoped : quotaWindows;
+    final five = pool.where((w) => w.isFiveHour).firstOrNull;
+    final week = pool.where((w) => w.isWeekly).firstOrNull;
+    final groupLabel = (five ?? week ?? pool.first).group;
+    return (fiveHour: five, weekly: week, groupLabel: groupLabel);
+  }
+
+  /// Concise one-line quota summary showing BOTH 5-hour and weekly remaining %.
   String get quotaSummary {
     if (quotaWindows.isEmpty) return '';
+    String formatPair(AgentQuotaWindow? five, AgentQuotaWindow? week) {
+      final p = <String>[
+        if (five != null) '5h ${five.remainingPercent}%',
+        if (week != null) '周 ${week.remainingPercent}%',
+      ];
+      return p.join(' · ');
+    }
+
     final geminiFive = quotaWindows
-        .where(
-          (w) =>
-              w.group.toLowerCase().contains('gemini') &&
-              w.label.toLowerCase().contains('five'),
-        )
+        .where((w) => w.group.toLowerCase().contains('gemini') && w.isFiveHour)
         .firstOrNull;
     final geminiWeek = quotaWindows
-        .where(
-          (w) =>
-              w.group.toLowerCase().contains('gemini') &&
-              w.label.toLowerCase().contains('week'),
-        )
+        .where((w) => w.group.toLowerCase().contains('gemini') && w.isWeekly)
         .firstOrNull;
     final claudeFive = quotaWindows
         .where(
           (w) =>
-              w.group.toLowerCase().contains('claude') &&
-              w.label.toLowerCase().contains('five'),
+              (w.group.toLowerCase().contains('claude') ||
+                  w.group.toLowerCase().contains('gpt')) &&
+              w.isFiveHour,
         )
         .firstOrNull;
+    final claudeWeek = quotaWindows
+        .where(
+          (w) =>
+              (w.group.toLowerCase().contains('claude') ||
+                  w.group.toLowerCase().contains('gpt')) &&
+              w.isWeekly,
+        )
+        .firstOrNull;
+
     final parts = <String>[];
-    if (geminiFive != null) {
-      parts.add('Gemini ${geminiFive.remainingPercent}%');
-    } else if (geminiWeek != null) {
-      parts.add('Gemini ${geminiWeek.remainingPercent}%');
+    final gStr = formatPair(geminiFive, geminiWeek);
+    if (gStr.isNotEmpty) {
+      parts.add(claudeFive != null || claudeWeek != null ? 'Gemini $gStr' : gStr);
     }
-    if (claudeFive != null) {
-      parts.add('Claude ${claudeFive.remainingPercent}%');
+    final cStr = formatPair(claudeFive, claudeWeek);
+    if (cStr.isNotEmpty) {
+      parts.add(gStr.isNotEmpty ? 'Claude $cStr' : cStr);
     }
     if (parts.isEmpty) {
-      parts.add('${quotaWindows.first.remainingPercent}%');
+      final anyFive = quotaWindows.where((w) => w.isFiveHour).firstOrNull;
+      final anyWeek = quotaWindows.where((w) => w.isWeekly).firstOrNull;
+      final fallback = formatPair(anyFive, anyWeek);
+      parts.add(
+        fallback.isNotEmpty
+            ? fallback
+            : '${quotaWindows.first.remainingPercent}%',
+      );
     }
-    return parts.join(' · ');
+    return parts.join(' | ');
   }
 
   AgentAccount copyWith({
