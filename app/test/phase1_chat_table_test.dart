@@ -97,6 +97,42 @@ class _MemoryVault implements VaultFs {
   }
 }
 
+Future<void> _drainChatWrites(WidgetTester tester, AppHost host) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  for (var round = 0; round < 10 && DateTime.now().isBefore(deadline); round++) {
+    final queue = host.chatWriteQueue;
+    var done = false;
+    queue.then((_) => done = true, onError: (Object _) => done = true);
+    for (
+      var i = 0;
+      !done && i < 1200 && DateTime.now().isBefore(deadline);
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(
+          i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    if (identical(queue, host.chatWriteQueue)) return;
+  }
+}
+
+Future<void> _deleteTempDir(Directory dir) async {
+  for (var attempt = 0; attempt < 15; attempt++) {
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (attempt == 14) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 50 * (attempt + 1)));
+    }
+  }
+}
+
 void main() {
   test('tables handle CJK, escapes, inline code and fenced code', () {
     final parts = parseAiMarkdown(
@@ -150,7 +186,7 @@ void main() {
       late VaultRepository repo;
       await tester.runAsync(() async {
         dir = await Directory.systemTemp.createTemp('recording-phase1-chat-');
-        repo = VaultRepository(DirectoryVaultFs(dir));
+        repo = VaultRepository(DirectoryVaultFs(dir, delay: (_) async {}));
       });
       final library = LibraryController(repo);
       final id = '9c4165ad-e95f-4b34-b234-1ae627dce006';
@@ -182,21 +218,26 @@ void main() {
       );
       expect((await tester.runAsync(() => loadChats(repo)))!.length, 1);
       Future<void> open() async {
-        await tester.runAsync(() async {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: AiPanel(host: host, onClose: () {}),
-              ),
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AiPanel(host: host, onClose: () {}),
+            ),
+          ),
+        );
+        final scopeButton = find.byKey(const ValueKey('chat-scope-picker'));
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var i = 0; i < 1200 && DateTime.now().isBefore(deadline); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(
+              i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
             ),
           );
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-        });
-        for (var i = 0; i < 8; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 100)),
-          );
           await tester.pump(const Duration(milliseconds: 20));
+          if (scopeButton.evaluate().isNotEmpty &&
+              tester.widget<TextButton>(scopeButton).onPressed != null) {
+            break;
+          }
         }
         await tester.pumpAndSettle();
       }
@@ -206,10 +247,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.text('以前的问题'), findsOneWidget);
       expect(find.text('以前的回答'), findsOneWidget);
-      await tester.runAsync(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainChatWrites(tester, host);
       await open();
       expect(find.text('以前的问题'), findsOneWidget);
       final saved = await tester.runAsync(
@@ -224,12 +263,11 @@ void main() {
         isTrue,
       );
       expect((await tester.runAsync(() => loadChats(repo)))!.length, 1);
-      await tester.runAsync(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainChatWrites(tester, host);
+      host.dispose();
       library.dispose();
-      await tester.runAsync(() => dir.delete(recursive: true));
+      await tester.runAsync(() => _deleteTempDir(dir));
     },
   );
 
@@ -240,7 +278,7 @@ void main() {
       late VaultRepository repo;
       await tester.runAsync(() async {
         dir = await Directory.systemTemp.createTemp('recording-stream-chat-');
-        repo = VaultRepository(DirectoryVaultFs(dir));
+        repo = VaultRepository(DirectoryVaultFs(dir, delay: (_) async {}));
       });
       final library = LibraryController(repo);
       final host = AppHost(
@@ -254,20 +292,31 @@ void main() {
         onSettingsChanged: () async {},
       );
       Future<void> open() async {
-        await tester.runAsync(() async {
-          await tester.pumpWidget(
-            MaterialApp(
-              home: Scaffold(
-                body: AiPanel(
-                  host: host,
-                  onClose: () {},
-                  clientFactory: _PendingClient.new,
-                ),
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AiPanel(
+                host: host,
+                onClose: () {},
+                clientFactory: _PendingClient.new,
               ),
             ),
+          ),
+        );
+        final scopeButton = find.byKey(const ValueKey('chat-scope-picker'));
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var i = 0; i < 1200 && DateTime.now().isBefore(deadline); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(
+              i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+            ),
           );
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-        });
+          await tester.pump(const Duration(milliseconds: 20));
+          if (scopeButton.evaluate().isNotEmpty &&
+              tester.widget<TextButton>(scopeButton).onPressed != null) {
+            break;
+          }
+        }
         await tester.pumpAndSettle();
       }
 
@@ -278,33 +327,41 @@ void main() {
       );
       await tester.tap(find.byTooltip('Send'));
       await tester.pump();
+      final replyDeadline = DateTime.now().add(const Duration(seconds: 20));
       for (
         var attempt = 0;
-        attempt < 60 && find.text('部分回复中文').evaluate().isEmpty;
+        attempt < 1200 &&
+            DateTime.now().isBefore(replyDeadline) &&
+            find.text('部分回复中文').evaluate().isEmpty;
         attempt++
       ) {
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          () => Future<void>.delayed(
+            attempt % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+          ),
         );
         await tester.pump(const Duration(milliseconds: 20));
       }
       expect(find.text('部分回复中文'), findsOneWidget);
-      await tester.runAsync(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainChatWrites(tester, host);
       await open();
       // Disk-backed history can still be loading under a full-suite/CI load.
       // Wait for the actual restored question, retaining the bounded assertion.
+      final restoreDeadline = DateTime.now().add(const Duration(seconds: 20));
       for (
         var attempt = 0;
-        attempt < 100 && find.text('第一次提问').evaluate().isEmpty;
+        attempt < 1200 &&
+            DateTime.now().isBefore(restoreDeadline) &&
+            find.text('第一次提问').evaluate().isEmpty;
         attempt++
       ) {
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+          () => Future<void>.delayed(
+            attempt % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+          ),
         );
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
       }
       expect(find.text('第一次提问'), findsOneWidget);
       expect(find.text('部分回复中文'), findsOneWidget);
@@ -313,13 +370,11 @@ void main() {
       final messages = chats.single['messages'] as List;
       expect(messages.length, 2);
       expect(messages.map((m) => m['id']).toSet().length, 2);
-      await tester.runAsync(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-        await dir.delete(recursive: true);
-      });
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainChatWrites(tester, host);
       host.dispose();
       library.dispose();
+      await tester.runAsync(() => _deleteTempDir(dir));
     },
   );
 

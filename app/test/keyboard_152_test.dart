@@ -31,7 +31,7 @@ void main() {
         await t.runAsync(() async {
           dir = await Directory.systemTemp.createTemp('keyboard-152-');
         });
-        final fs = DirectoryVaultFs(dir);
+        final fs = DirectoryVaultFs(dir, delay: (_) async {});
         final library = LibraryController(VaultRepository(fs));
         final settings = AppSettings()
           ..retainChats = true
@@ -131,9 +131,36 @@ void main() {
         }
         expect(t.takeException(), isNull);
         await t.pumpWidget(const SizedBox());
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var round = 0; round < 10 && DateTime.now().isBefore(deadline); round++) {
+          final queue = host.chatWriteQueue;
+          var done = false;
+          queue.then((_) => done = true, onError: (Object _) => done = true);
+          for (var i = 0; !done && i < 1200 && DateTime.now().isBefore(deadline); i++) {
+            await t.runAsync(
+              () => Future<void>.delayed(
+                i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+              ),
+            );
+            await t.pump(const Duration(milliseconds: 20));
+          }
+          if (identical(queue, host.chatWriteQueue)) break;
+        }
         host.dispose();
         library.dispose();
-        await t.runAsync(() => dir.delete(recursive: true));
+        await t.runAsync(() async {
+          for (var attempt = 0; attempt < 15; attempt++) {
+            try {
+              if (await dir.exists()) await dir.delete(recursive: true);
+              return;
+            } on FileSystemException {
+              if (attempt == 14) rethrow;
+              await Future<void>.delayed(
+                Duration(milliseconds: 50 * (attempt + 1)),
+              );
+            }
+          }
+        });
       },
     );
   }

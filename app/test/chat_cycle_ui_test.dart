@@ -54,6 +54,20 @@ class CapturingClient extends DeepSeekClient {
   }
 }
 
+Future<void> _deleteTempDir(Directory dir) async {
+  for (var attempt = 0; attempt < 15; attempt++) {
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (attempt == 14) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 50 * (attempt + 1)));
+    }
+  }
+}
+
 void main() {
   testWidgets(
     'passing 5+ hours never auto-refreshes into a new chat; reopening restores the same conversation without empty chats',
@@ -220,7 +234,7 @@ void main() {
       await writesDrained();
       host.dispose();
       library.dispose();
-      await tester.runAsync(() => root.delete(recursive: true));
+      await tester.runAsync(() => _deleteTempDir(root));
     },
   );
 
@@ -413,7 +427,7 @@ void main() {
       expect(done, isTrue);
       host.dispose();
       library.dispose();
-      await tester.runAsync(() => root.delete(recursive: true));
+      await tester.runAsync(() => _deleteTempDir(root));
     },
   );
 }
