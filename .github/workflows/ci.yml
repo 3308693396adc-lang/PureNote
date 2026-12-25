@@ -65,6 +65,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.47.9"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -73,7 +74,8 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version-file: native/tsnet_bridge/go.mod
+          cache-dependency-path: native/tsnet_bridge/go.sum
       - name: Python release guard tests
         run: python -m unittest discover -s tool -p "test_*.py"
       - name: Install editor dependencies
@@ -90,7 +92,14 @@ jobs:
         run: |
           flutter pub get
           flutter analyze --no-pub
-          flutter test --no-pub --timeout 60s
+          if ([string]::IsNullOrWhiteSpace($env:GOVERNANCE_REPO)) {
+            $tests = Get-ChildItem -Path test -Recurse -File -Filter "*_test.dart" |
+              Where-Object { $_.Name -ne "pure_series_contract_golden_test.dart" } |
+              ForEach-Object { [System.IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName).Replace('\', '/') }
+            flutter test --no-pub --timeout 60s --concurrency=2 $tests
+          } else {
+            flutter test --no-pub --timeout 60s --concurrency=2
+          }
 
   gate-sync-contract-golden:
     name: gate-sync-contract-golden
@@ -107,6 +116,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: "3.47.9"
       - name: Run PureNote Golden Contract Consumer Tests
         if: env.GOVERNANCE_REPO != ''
         working-directory: app

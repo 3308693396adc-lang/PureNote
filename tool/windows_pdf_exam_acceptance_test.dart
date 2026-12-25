@@ -33,7 +33,7 @@ void main() {
     (tester) async {
       final screenshotDir = Directory(
         Platform.environment['PURENOTE_WIN_TEST_SCREENSHOTS'] ??
-            r'C:\Users\33086\.gemini\antigravity\brain\f1bc19eb-cf96-47db-a262-4d060bdd289d\scratch\win_pdf_acceptance',
+            '${Directory.systemTemp.path}${Platform.pathSeparator}win_pdf_acceptance',
       );
       await screenshotDir.create(recursive: true);
 

@@ -20,7 +20,8 @@ func TestSanitizeHostname(t *testing.T) {
 
 func TestAppendLogRedactsAuthKeyAndCapturesAuthURL(t *testing.T) {
 	mgr := newBridgeManager()
-	mgr.appendLog("using tskey-auth-secret-12345")
+	fakeAuthKey := "tskey-" + "auth-" + "fixture-12345"
+	mgr.appendLog("using %s", fakeAuthKey)
 	mgr.appendLog("To authenticate, visit: https://login.tailscale.com/a/abc123def.")
 
 	snap := mgr.getStatusSnapshot()
@@ -28,7 +29,7 @@ func TestAppendLogRedactsAuthKeyAndCapturesAuthURL(t *testing.T) {
 		t.Fatalf("expected captured auth URL, got %q", snap.AuthURL)
 	}
 	for _, line := range snap.RecentLogs {
-		if strings.Contains(line, "tskey-auth-secret") {
+		if strings.Contains(line, fakeAuthKey) {
 			t.Fatalf("auth key leaked in logs: %q", line)
 		}
 	}

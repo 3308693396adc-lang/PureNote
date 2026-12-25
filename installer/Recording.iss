@@ -52,6 +52,9 @@ const
   IO_REPARSE_TAG_MOUNT_POINT = $A0000003;
 
 type
+#if VER < 0x07000000
+  NativeUInt = Cardinal;
+#endif
   TMountPoint = record
     Tag: DWORD;
     DataLength, Reserved: Word;
