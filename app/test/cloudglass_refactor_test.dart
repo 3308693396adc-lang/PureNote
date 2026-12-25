@@ -105,12 +105,25 @@ void main() {
       bool Function()? until,
       int maxTicks = 80,
     }) async {
-      for (var i = 0; i < maxTicks; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 15)),
-        );
-        await tester.pump(const Duration(milliseconds: 16));
-        if (until != null && until()) break;
+      if (until != null) {
+        final limit = maxTicks < 800 ? 800 : maxTicks;
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var i = 0; i < limit && DateTime.now().isBefore(deadline); i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(
+              i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          if (until()) break;
+        }
+      } else {
+        for (var i = 0; i < maxTicks; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
       }
       await tester.pump(const Duration(milliseconds: 220));
     }

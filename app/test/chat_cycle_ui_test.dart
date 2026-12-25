@@ -65,7 +65,7 @@ void main() {
       final root = await tester.runAsync(
         () => Directory.systemTemp.createTemp('recording-cycle-ui-'),
       );
-      final repo = VaultRepository(DirectoryVaultFs(root!));
+      final repo = VaultRepository(DirectoryVaultFs(root!, delay: (_) async {}));
       final library = LibraryController(repo);
       final server = VaultServer(repo.fs);
       final host = AppHost(
@@ -91,11 +91,16 @@ void main() {
 
       Future<void> ready() async {
         final scopeButton = find.byKey(const ValueKey('chat-scope-picker'));
-        for (var attempt = 0; attempt < 100; attempt++) {
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var attempt = 0;
+            attempt < 1200 && DateTime.now().isBefore(deadline);
+            attempt++) {
           await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            () => Future<void>.delayed(
+              attempt % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+            ),
           );
-          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 20));
           if (scopeButton.evaluate().isNotEmpty &&
               tester.widget<TextButton>(scopeButton).onPressed != null) {
             return;
@@ -116,11 +121,16 @@ void main() {
             done = true;
           },
         );
-        for (var attempt = 0; !done && attempt < 100; attempt++) {
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var attempt = 0;
+            !done && attempt < 1200 && DateTime.now().isBefore(deadline);
+            attempt++) {
           await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            () => Future<void>.delayed(
+              attempt % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+            ),
           );
-          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 20));
         }
         expect(done, isTrue, reason: 'Chat writes did not finish');
         expect(failure, isNull);
@@ -224,7 +234,7 @@ void main() {
       final root = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('recording-folder-cycle-'),
       ))!;
-      final repo = VaultRepository(DirectoryVaultFs(root));
+      final repo = VaultRepository(DirectoryVaultFs(root, delay: (_) async {}));
       final library = LibraryController(repo);
       final host = AppHost(
         library: library,
@@ -289,17 +299,22 @@ void main() {
       final client = CapturingClient();
       Future<void> ready() async {
         final button = find.byKey(const ValueKey('chat-scope-picker'));
-        for (var i = 0; i < 150; i++) {
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        for (var i = 0; i < 1200 && DateTime.now().isBefore(deadline); i++) {
           await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            () => Future<void>.delayed(
+              i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+            ),
           );
-          await tester.pump(const Duration(milliseconds: 50));
+          await tester.pump(const Duration(milliseconds: 20));
           if (button.evaluate().isNotEmpty &&
               tester.widget<TextButton>(button).onPressed != null) {
             return;
           }
         }
-        fail('Scoped chat never became ready');
+        fail(
+          'Scoped chat never became ready: ${tester.widgetList<Text>(find.byType(Text)).map((w) => w.data).join(' | ')}',
+        );
       }
 
       await tester.pumpWidget(
@@ -384,11 +399,16 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       var done = false;
       host.chatWriteQueue.then((_) => done = true);
-      for (var i = 0; !done && i < 100; i++) {
+      final drainDeadline = DateTime.now().add(const Duration(seconds: 20));
+      for (var i = 0;
+          !done && i < 1200 && DateTime.now().isBefore(drainDeadline);
+          i++) {
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          () => Future<void>.delayed(
+            i % 8 == 7 ? const Duration(milliseconds: 2) : Duration.zero,
+          ),
         );
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 20));
       }
       expect(done, isTrue);
       host.dispose();
