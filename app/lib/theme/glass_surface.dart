@@ -254,6 +254,205 @@ class _LiquidSpecularRimPainter extends WaterDropRimPainter {
   });
 }
 
+/// PureCloud v5 optical surface tiers mirroring `PureCloud/src/styles/index.css`:
+/// - `stage`: `.cg-floating-stage` translucent desktop floating workspace stage
+/// - `surface`: `.liquid-surface` outer convex container for card grids & lists
+/// - `elevated`: `.liquid-glass-elevated` high-clarity popover / AI panel / modal
+/// - `flatCard`: `.cg-video-flat-card` inner flat-inset crystalline card ("外凸内平")
+enum PureCloudOpticalTier { stage, surface, elevated, flatCard }
+
+/// Paints PureCloud's signature borderless water-drop optical rim:
+/// - Zero harsh 4-sided outline (`border: 0` in CSS)
+/// - Luminous crescent top specular sheen (`inset 0 1.5px 0 --cg-specular-top`)
+/// - Whisper-soft bottom theme refraction edge (`inset 0 -1px 0 --cg-refract-bottom`)
+class _PureCloudInsetOpticalPainter extends CustomPainter {
+  const _PureCloudInsetOpticalPainter({
+    required this.radius,
+    required this.dark,
+    required this.refractRgb,
+    required this.tier,
+    this.hovered = false,
+    this.accent,
+  });
+
+  final double radius;
+  final bool dark;
+  final Color refractRgb;
+  final PureCloudOpticalTier tier;
+  final bool hovered;
+  final Color? accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect.deflate(0.6),
+      Radius.circular(math.max(0.0, radius - 0.6)),
+    );
+
+    final topAlpha = switch (tier) {
+      PureCloudOpticalTier.flatCard => dark ? 0.14 : 0.88,
+      PureCloudOpticalTier.stage => dark ? 0.16 : 0.90,
+      PureCloudOpticalTier.surface => dark ? 0.16 : 0.94,
+      PureCloudOpticalTier.elevated => dark ? 0.18 : 0.96,
+    };
+    final bottomAlpha = switch (tier) {
+      PureCloudOpticalTier.flatCard => dark ? 0.12 : 0.34,
+      PureCloudOpticalTier.stage => dark ? 0.14 : 0.36,
+      PureCloudOpticalTier.surface => dark ? 0.15 : 0.42,
+      PureCloudOpticalTier.elevated => dark ? 0.16 : 0.46,
+    };
+
+    final rimColorTop = Colors.white.withValues(alpha: topAlpha);
+    final rimColorMid = Colors.white.withValues(alpha: dark ? 0.03 : 0.08);
+    final rimColorBottom = hovered && accent != null
+        ? accent!.withValues(alpha: dark ? 0.28 : 0.24)
+        : refractRgb.withValues(alpha: bottomAlpha);
+
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = tier == PureCloudOpticalTier.flatCard ? 1.0 : 1.25
+      ..isAntiAlias = true
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const [0.0, 0.26, 0.74, 1.0],
+        colors: [rimColorTop, rimColorMid, rimColorMid, rimColorBottom],
+      ).createShader(rect);
+
+    canvas.drawRRect(rrect, rimPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PureCloudInsetOpticalPainter old) =>
+      old.radius != radius ||
+      old.dark != dark ||
+      old.refractRgb != refractRgb ||
+      old.tier != tier ||
+      old.hovered != hovered ||
+      old.accent != accent;
+}
+
+/// PureCloud-aligned borderless water-drop micro-crystal surface.
+/// Eliminates nested hard `Border.all` outlines while preserving crisp depth,
+/// top specular crescent sheen, and theme-tinted diffused shadows at 120Hz+.
+class PureCloudOpticalSurface extends StatelessWidget {
+  const PureCloudOpticalSurface({
+    super.key,
+    required this.child,
+    this.radius = 22.0,
+    this.tier = PureCloudOpticalTier.surface,
+    this.elevated = false,
+    this.hovered = false,
+    this.padding,
+    this.clipBehavior = Clip.antiAlias,
+  });
+
+  final Widget child;
+  final double radius;
+  final PureCloudOpticalTier tier;
+  final bool elevated;
+  final bool hovered;
+  final EdgeInsetsGeometry? padding;
+  final Clip clipBehavior;
+
+  @override
+  Widget build(BuildContext context) {
+    final paper = PaperPalette.of(context);
+    final tokens = paper.tokens;
+    final dark = tokens.isDark;
+    final effectiveTier = elevated ? PureCloudOpticalTier.elevated : tier;
+    final borderRadius = BorderRadius.circular(radius);
+
+    final List<Color> gradientColors;
+    final List<BoxShadow> shadows;
+
+    switch (effectiveTier) {
+      case PureCloudOpticalTier.stage:
+        gradientColors = [
+          tokens.surfacePanelTopSolid.withValues(alpha: dark ? 0.82 : 0.68),
+          tokens.surfacePanelBottomSolid.withValues(alpha: dark ? 0.76 : 0.56),
+        ];
+        shadows = paper.waterDropCardShadows;
+      case PureCloudOpticalTier.surface:
+        gradientColors = [
+          tokens.surfacePanelTopSolid.withValues(alpha: dark ? 0.84 : 0.90),
+          tokens.surfacePanelBottomSolid.withValues(alpha: dark ? 0.78 : 0.83),
+        ];
+        shadows = paper.waterDropCardShadows;
+      case PureCloudOpticalTier.elevated:
+        gradientColors = [
+          tokens.surfaceElevatedTopSolid.withValues(alpha: dark ? 0.98 : 0.985),
+          tokens.surfaceElevatedBottomSolid.withValues(
+            alpha: dark ? 0.96 : 0.965,
+          ),
+        ];
+        shadows = paper.floatingShadows;
+      case PureCloudOpticalTier.flatCard:
+        final top = dark
+            ? (hovered
+                  ? tokens.surfacePillTop.withValues(alpha: 0.86)
+                  : tokens.surfaceCardTopSolid.withValues(alpha: 0.68))
+            : (hovered
+                  ? tokens.surfaceCardTopSolid.withValues(alpha: 0.95)
+                  : tokens.surfaceCardTopSolid.withValues(alpha: 0.76));
+        final bottom = dark
+            ? (hovered
+                  ? tokens.surfaceCardTopSolid.withValues(alpha: 0.78)
+                  : tokens.surfaceCardBottomSolid.withValues(alpha: 0.60))
+            : (hovered
+                  ? tokens.surfaceCardBottomSolid.withValues(alpha: 0.90)
+                  : tokens.surfaceCardBottomSolid.withValues(alpha: 0.70));
+        gradientColors = [top, bottom];
+        shadows = [
+          BoxShadow(
+            color: (dark ? Colors.black : tokens.shadowRgb).withValues(
+              alpha: dark ? (hovered ? 0.36 : 0.28) : (hovered ? 0.12 : 0.08),
+            ),
+            blurRadius: hovered ? 12 : 8,
+            spreadRadius: -2,
+            offset: Offset(0, hovered ? 4 : 2),
+          ),
+        ];
+    }
+
+    Widget content = child;
+    if (padding != null) {
+      content = Padding(padding: padding!, child: content);
+    }
+
+    return RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: gradientColors,
+          ),
+          boxShadow: shadows,
+        ),
+        child: CustomPaint(
+          foregroundPainter: _PureCloudInsetOpticalPainter(
+            radius: radius,
+            dark: dark,
+            refractRgb: tokens.refractRgb,
+            tier: effectiveTier,
+            hovered: hovered,
+            accent: tokens.accent,
+          ),
+          child: ClipRRect(
+            borderRadius: borderRadius,
+            clipBehavior: clipBehavior,
+            child: Material(type: MaterialType.transparency, child: content),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Clean porcelain-white floating optical surface for drawers, sheets, menus,
 /// modals and floating pods. Delivers a crisp, high-opacity luminous white
 /// surface kissed with an ultra-subtle cool-mist top sheen, hairline cool

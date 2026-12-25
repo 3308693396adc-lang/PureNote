@@ -992,8 +992,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun prefKeyForSlot(slot: String?): String = when (slot) {
+        null, "", "deepseek" -> "api"
         "gemini" -> "gemini_api"
-        else -> "api"
+        "openai" -> "openai_api"
+        "claude" -> "claude_api"
+        else -> "slot_" + slot.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
     }
 
     private fun readSecret(slot: String? = null): String? {

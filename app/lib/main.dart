@@ -268,6 +268,7 @@ class _RecordingAppState extends State<RecordingApp>
   double _cachedFontScale = 1.0;
   Timer? _legacyCleanupTimer;
   Timer? _autoVaultSyncTimer;
+  Timer? _silentAgentTimer;
   static const _systemChannel = MethodChannel('app.recording/system');
 
   bool _syncThemeCache({bool force = false}) {
@@ -443,6 +444,19 @@ class _RecordingAppState extends State<RecordingApp>
       if (!mounted) return;
       unawaited(_host.pureCloudSync.start().catchError((Object _) {}));
     });
+    _silentAgentTimer?.cancel();
+    _silentAgentTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+      unawaited(
+        _host.agentAccounts
+            .initialize(
+              probeLocalClis: true,
+              startSilentBridge: widget.settings.silentAutoConnectDesktopAgents,
+            )
+            .catchError((Object _) {}),
+      );
+    });
   }
 
   @override
@@ -459,6 +473,12 @@ class _RecordingAppState extends State<RecordingApp>
       );
       _host.pureCloudSyncIfInitialized?.onAppResumed();
       _host.cloudMirrorIfInitialized?.onAppResumed();
+      if (widget.settings.silentAutoConnectDesktopAgents &&
+          !Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(
+          _host.agentAccounts.startSilentConnection().catchError((Object _) {}),
+        );
+      }
     } else if (state == AppLifecycleState.inactive) {
       _host.cloudMirrorIfInitialized?.onAppPaused();
       if (isDesktop) {
@@ -496,6 +516,8 @@ class _RecordingAppState extends State<RecordingApp>
     _legacyCleanupTimer = null;
     _autoVaultSyncTimer?.cancel();
     _autoVaultSyncTimer = null;
+    _silentAgentTimer?.cancel();
+    _silentAgentTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     if (Platform.isAndroid || Platform.isWindows) {
       _systemChannel.setMethodCallHandler(null);
@@ -532,20 +554,19 @@ class _RecordingAppState extends State<RecordingApp>
     if (covered && wide) {
       showDialog<void>(
         context: context,
-        barrierColor: Colors.black.withValues(alpha: 0.16),
+        barrierColor: Colors.black.withValues(alpha: 0.14),
         builder: (dialogContext) => Dialog(
           backgroundColor: Colors.transparent,
           elevation: 0,
           shape: const RoundedRectangleBorder(),
           alignment: Alignment.centerRight,
-          insetPadding: const EdgeInsets.fromLTRB(24, 12, 12, 12),
+          insetPadding: const EdgeInsets.fromLTRB(24, 10, 10, 10),
           child: SizedBox(
-            width: 448,
-            height: MediaQuery.sizeOf(dialogContext).height - 24,
-            child: GlassSurface(
+            width: 452,
+            height: MediaQuery.sizeOf(dialogContext).height - 20,
+            child: PureCloudOpticalSurface(
               radius: 26,
-              elevation: 1.5,
-              crispSurface: true,
+              elevated: true,
               child: AiPanel(
                 host: _host,
                 onClose: () => Navigator.pop(dialogContext),
@@ -570,9 +591,9 @@ class _RecordingAppState extends State<RecordingApp>
         builder: (sheetContext) => sheet ??= AiKeyboardSheet(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-            child: GlassSurface(
+            child: PureCloudOpticalSurface(
               radius: 26,
-              elevation: 1.45,
+              elevated: true,
               child: AiPanel(
                 host: _host,
                 onClose: () => Navigator.pop(sheetContext),

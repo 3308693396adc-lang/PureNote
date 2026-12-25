@@ -5,14 +5,20 @@ const String geminiHeliumModelId = 'gemini_helium';
 const String geminiNeonModelId = 'gemini_neon';
 const String geminiCarbonModelId = 'gemini_carbon';
 const String deepseekCloudModelId = 'deepseek_cloud';
+const String openaiApiModelId = 'openai_gpt_api';
+const String claudeApiModelId = 'claude_api';
 const String qwen306bLocalModelId = 'qwen3_0_6b_local';
 const String qwen34bLocalModelId = 'qwen3_4b_local';
 
-/// Official Gemini API model identifiers verified against ai.google.dev docs.
+/// Official API model identifiers & default base URLs.
 const String geminiHeliumApiModel = 'gemini-helium';
 const String geminiNeonApiModel = 'gemini-4-neon';
 const String geminiCarbonApiModel = 'gemini-4-carbon';
 const String geminiOfficialBaseUrl = 'https://generativelanguage.googleapis.com';
+const String openaiOfficialBaseUrl = 'https://api.openai.com/v1';
+const String openaiDefaultApiModel = 'gpt-5.4';
+const String claudeOfficialBaseUrl = 'https://api.anthropic.com';
+const String claudeDefaultApiModel = 'claude-sonnet-4-5';
 
 /// Default quick-action configuration (translation, polishing, etc.).
 const String defaultQuickActionModelId = geminiHeliumModelId;
@@ -21,20 +27,28 @@ const AiThinkingLevel defaultQuickActionThinkingLevel = AiThinkingLevel.minimal;
 enum AiBrand {
   gemini,
   deepseek,
+  openai,
+  claude,
   qwen,
 }
 
 enum LlmProviderKind {
   cloudGemini,
   cloudDeepSeek,
+  cloudOpenAi,
+  cloudClaude,
+  agentAgy,
+  agentCodex,
   localLlamaCpp,
 }
 
-/// Real API thinking depth levels across supported providers:
-/// - Gemini Helium (`gemini-helium`): minimal, low, medium, high (default), xhigh
-/// - Gemini Neon (`gemini-4-neon`): low, medium, high (default), xhigh
-/// - Gemini Carbon (`gemini-4-carbon`): low, medium (default), high
-/// - DeepSeek (`deepseek-flash` / `deepseek-v4-pro`): none, low, high, max
+/// Real thinking depth levels across supported providers & CLI agents:
+/// - Gemini API (`gemini-helium` / `gemini-4-neon` / `gemini-4-carbon`)
+/// - AGY CLI (`gemini-*` / `claude-*` via `agy`)
+/// - Codex CLI (`gpt-*` via `codex`, supporting up to `ultra`)
+/// - DeepSeek API (`none`, `low`, `high`, `max`)
+/// - OpenAI GPT API (`low`, `medium`, `high`, `xhigh`)
+/// - Claude API (`none`, `low`, `medium`, `high`)
 /// - Local Qwen: non-thinking only (no levels exposed)
 enum AiThinkingLevel {
   none('none'),
@@ -43,7 +57,8 @@ enum AiThinkingLevel {
   medium('medium'),
   high('high'),
   xhigh('xhigh'),
-  max('max');
+  max('max'),
+  ultra('ultra');
 
   const AiThinkingLevel(this.wireValue);
 
@@ -56,14 +71,19 @@ enum AiThinkingLevel {
     AiThinkingLevel.medium => 'MEDIUM',
     AiThinkingLevel.high => 'HIGH',
     AiThinkingLevel.xhigh => 'XHIGH',
-    AiThinkingLevel.none || AiThinkingLevel.max => null,
+    AiThinkingLevel.none ||
+    AiThinkingLevel.max ||
+    AiThinkingLevel.ultra => null,
   };
 
-  /// `reasoning_effort` value accepted by DeepSeek API when thinking is enabled.
+  /// `reasoning_effort` value accepted by DeepSeek / OpenAI Chat Completions API.
   String? get deepSeekEffort => switch (this) {
     AiThinkingLevel.low => 'low',
+    AiThinkingLevel.medium => 'medium',
     AiThinkingLevel.high => 'high',
+    AiThinkingLevel.xhigh => 'xhigh',
     AiThinkingLevel.max => 'max',
+    AiThinkingLevel.ultra => 'ultra',
     _ => null,
   };
 
@@ -79,6 +99,7 @@ enum AiThinkingLevel {
         AiThinkingLevel.high => 'High',
         AiThinkingLevel.xhigh => 'XHigh',
         AiThinkingLevel.max => 'Max',
+        AiThinkingLevel.ultra => 'Ultra',
       };
     }
     return switch (this) {
@@ -89,6 +110,7 @@ enum AiThinkingLevel {
       AiThinkingLevel.high => '高',
       AiThinkingLevel.xhigh => '极高',
       AiThinkingLevel.max => '最高',
+      AiThinkingLevel.ultra => '超限',
     };
   }
 
@@ -103,6 +125,7 @@ enum AiThinkingLevel {
         AiThinkingLevel.high => 'High',
         AiThinkingLevel.xhigh => 'XHigh',
         AiThinkingLevel.max => 'Max',
+        AiThinkingLevel.ultra => 'Ultra',
       };
     }
     if (compact) {
@@ -114,6 +137,7 @@ enum AiThinkingLevel {
         AiThinkingLevel.high => '高',
         AiThinkingLevel.xhigh => '极高',
         AiThinkingLevel.max => '最高',
+        AiThinkingLevel.ultra => '超限',
       };
     }
     return switch (this) {
@@ -124,6 +148,7 @@ enum AiThinkingLevel {
       AiThinkingLevel.high => '高思考',
       AiThinkingLevel.xhigh => '极高思考',
       AiThinkingLevel.max => '最高思考',
+      AiThinkingLevel.ultra => '超限思考',
     };
   }
 
@@ -136,11 +161,13 @@ enum AiThinkingLevel {
     if (normalized == 'disabled' || normalized == 'off') {
       return AiThinkingLevel.none;
     }
+    if (normalized == 'med') return AiThinkingLevel.medium;
+    if (normalized == 'extra_high') return AiThinkingLevel.xhigh;
     return null;
   }
 }
 
-/// Structured specification for a cloud or local LLM option.
+/// Structured specification for a cloud, desktop-agent, or local LLM option.
 @immutable
 class LlmModelSpec {
   const LlmModelSpec({
@@ -177,46 +204,36 @@ class LlmModelSpec {
   final AiThinkingLevel? defaultThinkingLevel;
   final bool supportsVision;
 
-  /// Local GGUF file name under the app's external/support `models/` directory.
   final String fileName;
-
-  /// Exact byte length of the GGUF artifact (verified after download).
   final int expectedBytes;
-
-  /// Optional lowercase hex SHA-256 checksum for integrity verification.
   final String expectedSha256;
-
-  /// Primary direct download URL (ModelScope China CDN, no proxy required).
   final String primaryUrl;
-
-  /// Fallback direct download URLs (e.g. hf-mirror.com) used automatically
-  /// when the primary source fails.
   final List<String> fallbackUrls;
-
-  /// Whether this model has hybrid thinking that must be explicitly disabled
-  /// via `/no_think` + prefilled empty `<think></think>` block.
   final bool requiresNoThinkDirective;
-
-  /// Default KV-cache context length (`n_ctx`).
   final int defaultContextSize;
-
-  /// Advisory device RAM hint in GB for UI display.
   final int recommendedRamGb;
 
   AiBrand get effectiveBrand =>
       brand ??
       switch (providerKind) {
-        LlmProviderKind.cloudGemini => AiBrand.gemini,
+        LlmProviderKind.cloudGemini || LlmProviderKind.agentAgy => AiBrand.gemini,
         LlmProviderKind.cloudDeepSeek => AiBrand.deepseek,
+        LlmProviderKind.cloudOpenAi || LlmProviderKind.agentCodex => AiBrand.openai,
+        LlmProviderKind.cloudClaude => AiBrand.claude,
         LlmProviderKind.localLlamaCpp => AiBrand.qwen,
       };
 
   String get pillName => compactName.isNotEmpty ? compactName : displayName;
 
   bool get isLocal => providerKind == LlmProviderKind.localLlamaCpp;
-  bool get isCloud => providerKind != LlmProviderKind.localLlamaCpp;
+  bool get isAgent =>
+      providerKind == LlmProviderKind.agentAgy ||
+      providerKind == LlmProviderKind.agentCodex;
+  bool get isCloud => !isLocal && !isAgent;
   bool get isGemini => providerKind == LlmProviderKind.cloudGemini;
   bool get isDeepSeek => providerKind == LlmProviderKind.cloudDeepSeek;
+  bool get isOpenAiApi => providerKind == LlmProviderKind.cloudOpenAi;
+  bool get isClaudeApi => providerKind == LlmProviderKind.cloudClaude;
   bool get supportsThinking => supportedThinkingLevels.isNotEmpty;
 
   List<String> get allDownloadUrls => [
@@ -225,7 +242,7 @@ class LlmModelSpec {
   ];
 
   String get sizeLabel {
-    if (expectedBytes <= 0) return '云端';
+    if (expectedBytes <= 0) return isAgent ? '智能体' : '云端';
     const gb = 1024 * 1024 * 1024;
     const mb = 1024 * 1024;
     if (expectedBytes >= gb) {
@@ -243,17 +260,29 @@ class ResolvedLlmModel {
     required this.label,
     required this.spec,
     this.cloudApiModelName = '',
+    this.accountId = '',
+    this.accountAlias = '',
+    this.remoteNodeId = '',
+    this.remoteNodeName = '',
   });
 
   final String id;
   final String label;
   final LlmModelSpec spec;
   final String cloudApiModelName;
+  final String accountId;
+  final String accountAlias;
+  final String remoteNodeId;
+  final String remoteNodeName;
 
   bool get isLocal => spec.isLocal;
+  bool get isAgent => spec.isAgent;
+  bool get isRemoteAgent => isAgent && remoteNodeId.isNotEmpty;
   bool get isCloud => spec.isCloud;
   bool get isGemini => spec.isGemini;
   bool get isDeepSeek => spec.isDeepSeek;
+  bool get isOpenAiApi => spec.isOpenAiApi;
+  bool get isClaudeApi => spec.isClaudeApi;
   AiBrand get brand => spec.effectiveBrand;
   String get pillLabel => spec.pillName;
   String get effectiveApiModel =>
@@ -276,8 +305,8 @@ class ResolvedQuickAiTarget {
   final LlmProviderKind? missingKeyProvider;
 }
 
-/// Registry containing Gemini official cloud models (Helium, Neon, Carbon),
-/// DeepSeek cloud API, and 2 on-demand local Qwen GGUF models.
+/// Registry containing Gemini/DeepSeek/OpenAI/Claude cloud APIs and local Qwen models.
+/// Desktop/remote AGY & Codex models are registered dynamically via `AgentAccountManager`.
 abstract final class LlmModelRegistry {
   static const LlmModelSpec geminiHelium = LlmModelSpec(
     id: geminiHeliumModelId,
@@ -353,7 +382,44 @@ abstract final class LlmModelRegistry {
     defaultThinkingLevel: AiThinkingLevel.none,
   );
 
-  /// Verified 200 OK / 206 Partial Content via ModelScope CN CDN & hf-mirror.
+  static const LlmModelSpec openAiCloud = LlmModelSpec(
+    id: openaiApiModelId,
+    displayName: 'GPT API',
+    compactName: 'GPT',
+    shortBadge: 'OpenAI',
+    providerKind: LlmProviderKind.cloudOpenAi,
+    brand: AiBrand.openai,
+    apiModelId: openaiDefaultApiModel,
+    description: 'OpenAI / 兼容 GPT API',
+    supportedThinkingLevels: [
+      AiThinkingLevel.low,
+      AiThinkingLevel.medium,
+      AiThinkingLevel.high,
+      AiThinkingLevel.xhigh,
+    ],
+    defaultThinkingLevel: AiThinkingLevel.medium,
+    supportsVision: true,
+  );
+
+  static const LlmModelSpec claudeCloud = LlmModelSpec(
+    id: claudeApiModelId,
+    displayName: 'Claude API',
+    compactName: 'Claude',
+    shortBadge: 'Anthropic',
+    providerKind: LlmProviderKind.cloudClaude,
+    brand: AiBrand.claude,
+    apiModelId: claudeDefaultApiModel,
+    description: 'Anthropic Claude API',
+    supportedThinkingLevels: [
+      AiThinkingLevel.none,
+      AiThinkingLevel.low,
+      AiThinkingLevel.medium,
+      AiThinkingLevel.high,
+    ],
+    defaultThinkingLevel: AiThinkingLevel.medium,
+    supportsVision: true,
+  );
+
   static const LlmModelSpec qwen306bLocal = LlmModelSpec(
     id: qwen306bLocalModelId,
     displayName: 'Qwen3-0.6B (本地)',
@@ -376,8 +442,6 @@ abstract final class LlmModelRegistry {
     recommendedRamGb: 4,
   );
 
-  /// Verified 200 OK / 206 Partial Content via ModelScope CN CDN & hf-mirror.
-  /// Native non-thinking Instruct-2507 release for fast direct output.
   static const LlmModelSpec qwen34bLocal = LlmModelSpec(
     id: qwen34bLocalModelId,
     displayName: 'Qwen3-4B (本地)',
@@ -412,6 +476,13 @@ abstract final class LlmModelRegistry {
     geminiNeon,
     geminiCarbon,
     deepSeekCloud,
+    openAiCloud,
+    claudeCloud,
+  ];
+
+  static const List<LlmModelSpec> extendedCloudApiModels = [
+    openAiCloud,
+    claudeCloud,
   ];
 
   static const List<LlmModelSpec> localModels = [
@@ -428,10 +499,15 @@ abstract final class LlmModelRegistry {
     qwen34bLocal,
   ];
 
+  static const List<LlmModelSpec> allKnown = [
+    ...all,
+    ...extendedCloudApiModels,
+  ];
+
   static LlmModelSpec? byId(String? id) {
     final clean = (id ?? '').trim();
     if (clean.isEmpty) return null;
-    for (final spec in all) {
+    for (final spec in allKnown) {
       if (spec.id == clean ||
           (spec.apiModelId.isNotEmpty && spec.apiModelId == clean)) {
         return spec;
@@ -443,34 +519,61 @@ abstract final class LlmModelRegistry {
   static bool isLocalId(String? id) => byId(id)?.isLocal ?? false;
   static bool isGeminiId(String? id) => byId(id)?.isGemini ?? false;
   static bool isDeepSeekId(String? id) => byId(id)?.isDeepSeek ?? false;
+  static bool isOpenAiApiId(String? id) => byId(id)?.isOpenAiApi ?? false;
+  static bool isClaudeApiId(String? id) => byId(id)?.isClaudeApi ?? false;
+  static bool isAgentId(String? id) => (id ?? '').trim().startsWith('agent:');
 
   static AiBrand brandForModelId(String? modelId, {String? fallbackLabel}) {
     final spec = byId(modelId);
     if (spec != null) return spec.effectiveBrand;
     final probe = '${modelId ?? ''} ${fallbackLabel ?? ''}'.toLowerCase();
+    // Crucial rule: Claude models (including Claude inside AGY) use the Claude icon!
+    if (probe.contains('claude') ||
+        probe.contains('opus') ||
+        probe.contains('sonnet') ||
+        probe.contains('haiku')) {
+      return AiBrand.claude;
+    }
+    if (probe.contains('codex') ||
+        probe.contains('gpt') ||
+        probe.contains('openai') ||
+        probe.contains('o3') ||
+        probe.contains('o4')) {
+      return AiBrand.openai;
+    }
     if (probe.contains('gemini') ||
         probe.contains('helium') ||
         probe.contains('neon') ||
-        probe.contains('carbon')) {
+        probe.contains('carbon') ||
+        probe.contains('hydrogen') ||
+        probe.contains('orchestrator') ||
+        probe.contains('agy')) {
       return AiBrand.gemini;
     }
     if (probe.contains('qwen')) return AiBrand.qwen;
     return AiBrand.deepseek;
   }
 
-  static List<AiThinkingLevel> supportedThinkingLevelsFor(String? modelId) =>
-      byId(modelId)?.supportedThinkingLevels ?? const [];
+  static List<AiThinkingLevel> supportedThinkingLevelsFor(
+    String? modelId, {
+    LlmModelSpec? dynamicSpec,
+  }) {
+    if (dynamicSpec != null) return dynamicSpec.supportedThinkingLevels;
+    return byId(modelId)?.supportedThinkingLevels ?? const [];
+  }
 
-  static bool supportsThinkingFor(String? modelId) =>
-      byId(modelId)?.supportsThinking ?? false;
+  static bool supportsThinkingFor(
+    String? modelId, {
+    LlmModelSpec? dynamicSpec,
+  }) => supportedThinkingLevelsFor(modelId, dynamicSpec: dynamicSpec).isNotEmpty;
 
-  /// Clamps [preferred] to a level genuinely accepted by [modelId]'s official API.
-  /// Returns `null` when [modelId] is a non-thinking model (e.g. local Qwen).
+  /// Clamps [preferred] to a level genuinely accepted by [modelId]'s official API or CLI.
   static AiThinkingLevel? clampThinkingLevel(
     String? modelId,
-    AiThinkingLevel? preferred,
-  ) {
-    final spec = byId(modelId);
+    AiThinkingLevel? preferred, {
+    LlmModelSpec? dynamicSpec,
+  }) {
+    final spec = dynamicSpec ?? byId(modelId);
     if (spec == null || !spec.supportsThinking) return null;
     final allowed = spec.supportedThinkingLevels;
     if (preferred != null && allowed.contains(preferred)) {
@@ -491,7 +594,13 @@ abstract final class LlmModelRegistry {
         if (allowed.contains(AiThinkingLevel.low)) return AiThinkingLevel.low;
         if (allowed.contains(AiThinkingLevel.high)) return AiThinkingLevel.high;
       }
-      if (preferred == AiThinkingLevel.xhigh || preferred == AiThinkingLevel.max) {
+      if (preferred == AiThinkingLevel.xhigh ||
+          preferred == AiThinkingLevel.max ||
+          preferred == AiThinkingLevel.ultra) {
+        if (allowed.contains(AiThinkingLevel.ultra) &&
+            preferred == AiThinkingLevel.ultra) {
+          return AiThinkingLevel.ultra;
+        }
         if (allowed.contains(AiThinkingLevel.max)) return AiThinkingLevel.max;
         if (allowed.contains(AiThinkingLevel.xhigh)) {
           return AiThinkingLevel.xhigh;
@@ -506,27 +615,52 @@ abstract final class LlmModelRegistry {
   static ResolvedLlmModel resolveSpec(
     LlmModelSpec spec, {
     String? cloudModelName,
+    String? openAiModelName,
+    String? claudeModelName,
   }) {
-    final apiName = spec.apiModelId.isNotEmpty
-        ? spec.apiModelId
-        : (spec.isDeepSeek ? (cloudModelName ?? '').trim() : '');
+    final apiName = switch (spec.providerKind) {
+      LlmProviderKind.cloudDeepSeek => (cloudModelName ?? '').trim(),
+      LlmProviderKind.cloudOpenAi =>
+        (openAiModelName ?? '').trim().isNotEmpty
+            ? openAiModelName!.trim()
+            : spec.apiModelId,
+      LlmProviderKind.cloudClaude =>
+        (claudeModelName ?? '').trim().isNotEmpty
+            ? claudeModelName!.trim()
+            : spec.apiModelId,
+      _ => spec.apiModelId,
+    };
     return ResolvedLlmModel(
       id: spec.id,
-      label: displayLabelFor(spec.id, cloudModelName: cloudModelName),
+      label: displayLabelFor(
+        spec.id,
+        cloudModelName: cloudModelName,
+        openAiModelName: openAiModelName,
+        claudeModelName: claudeModelName,
+      ),
       spec: spec,
       cloudApiModelName: apiName,
     );
   }
 
-  /// Friendly display label for provenance chips on chat bubbles and settings.
   static String displayLabelFor(
     String? modelId, {
     String? cloudModelName,
+    String? openAiModelName,
+    String? claudeModelName,
     String? fallbackLabel,
   }) {
     final spec = byId(modelId);
     if (spec != null) {
       if (spec.isLocal || spec.isGemini) return spec.displayName;
+      if (spec.isOpenAiApi) {
+        final name = (openAiModelName ?? '').trim();
+        return name.isNotEmpty ? name : spec.displayName;
+      }
+      if (spec.isClaudeApi) {
+        final name = (claudeModelName ?? '').trim();
+        return name.isNotEmpty ? name : spec.displayName;
+      }
       final cloud = (cloudModelName ?? '').trim();
       if (cloud.isNotEmpty && !cloud.toLowerCase().contains('deepseek')) {
         return cloud;
@@ -540,31 +674,37 @@ abstract final class LlmModelRegistry {
     return deepSeekCloud.displayName;
   }
 
-  /// Models selectable in Settings -> Default Model (all built-in cloud models +
-  /// downloaded local Qwen models).
   static List<ResolvedLlmModel> selectableForSettings({
     required Set<String> downloadedLocalIds,
     String? cloudModelName,
+    String? openAiModelName,
+    String? claudeModelName,
   }) {
     return [
       for (final spec in cloudModels)
-        resolveSpec(spec, cloudModelName: cloudModelName),
+        resolveSpec(
+          spec,
+          cloudModelName: cloudModelName,
+          openAiModelName: openAiModelName,
+          claudeModelName: claudeModelName,
+        ),
       for (final spec in localModels)
         if (downloadedLocalIds.contains(spec.id)) resolveSpec(spec),
     ];
   }
 
-  /// Returns strictly the models ready for daily quick-switching in AI Assistant:
-  /// - Gemini models ONLY when Gemini API key is configured
-  /// - DeepSeek ONLY when DeepSeek API key is configured (`hasCloudApiKey`)
-  /// - Local Qwen models ONLY when fully downloaded (`downloadedLocalIds`)
   static List<ResolvedLlmModel> availableForQuickSwitch({
     required bool hasCloudApiKey,
     bool hasGeminiApiKey = false,
+    bool hasOpenAiApiKey = false,
+    bool hasClaudeApiKey = false,
     required Set<String> downloadedLocalIds,
+    List<ResolvedLlmModel> agentModels = const [],
     String? cloudModelName,
+    String? openAiModelName,
+    String? claudeModelName,
   }) {
-    final items = <ResolvedLlmModel>[];
+    final items = <ResolvedLlmModel>[...agentModels];
     if (hasGeminiApiKey) {
       for (final spec in geminiModels) {
         items.add(resolveSpec(spec));
@@ -572,6 +712,12 @@ abstract final class LlmModelRegistry {
     }
     if (hasCloudApiKey) {
       items.add(resolveSpec(deepSeekCloud, cloudModelName: cloudModelName));
+    }
+    if (hasOpenAiApiKey) {
+      items.add(resolveSpec(openAiCloud, openAiModelName: openAiModelName));
+    }
+    if (hasClaudeApiKey) {
+      items.add(resolveSpec(claudeCloud, claudeModelName: claudeModelName));
     }
     for (final spec in localModels) {
       if (downloadedLocalIds.contains(spec.id)) {
@@ -581,21 +727,28 @@ abstract final class LlmModelRegistry {
     return items;
   }
 
-  /// Resolves the best active model from [preferredId] given configured keys
-  /// and downloaded local models. Falls back gracefully if a previously selected
-  /// local model was deleted or a cloud key is absent.
   static ResolvedLlmModel? resolveActive({
     required String? preferredId,
     required bool hasCloudApiKey,
     bool hasGeminiApiKey = false,
+    bool hasOpenAiApiKey = false,
+    bool hasClaudeApiKey = false,
     required Set<String> downloadedLocalIds,
+    List<ResolvedLlmModel> agentModels = const [],
     String? cloudModelName,
+    String? openAiModelName,
+    String? claudeModelName,
   }) {
     final available = availableForQuickSwitch(
       hasCloudApiKey: hasCloudApiKey,
       hasGeminiApiKey: hasGeminiApiKey,
+      hasOpenAiApiKey: hasOpenAiApiKey,
+      hasClaudeApiKey: hasClaudeApiKey,
       downloadedLocalIds: downloadedLocalIds,
+      agentModels: agentModels,
       cloudModelName: cloudModelName,
+      openAiModelName: openAiModelName,
+      claudeModelName: claudeModelName,
     );
     if (available.isEmpty) return null;
     for (final item in available) {
@@ -604,19 +757,18 @@ abstract final class LlmModelRegistry {
     return available.first;
   }
 
-  /// Resolves the model & thinking level for quick actions (translation, OCR
-  /// polish, mind-map AI review). Defaults to Gemini Helium at `minimal`
-  /// thinking level; when the user has not explicitly customized the default
-  /// and only DeepSeek / local Qwen is configured, falls back seamlessly so
-  /// existing DeepSeek-only configurations keep working without disruption.
   static ResolvedQuickAiTarget resolveQuickActionTarget({
     required String? defaultModelId,
     required String? defaultThinkingLevel,
     required bool explicitlyConfigured,
     required bool hasGeminiApiKey,
     required bool hasDeepSeekApiKey,
+    bool hasOpenAiApiKey = false,
+    bool hasClaudeApiKey = false,
     required Set<String> downloadedLocalIds,
     String? deepSeekModelName,
+    String? openAiModelName,
+    String? claudeModelName,
   }) {
     final spec = byId(defaultModelId) ?? geminiHelium;
     final parsedLevel = AiThinkingLevel.parse(defaultThinkingLevel);
@@ -624,12 +776,20 @@ abstract final class LlmModelRegistry {
     bool isSpecReady(LlmModelSpec candidate) => switch (candidate.providerKind) {
       LlmProviderKind.cloudGemini => hasGeminiApiKey,
       LlmProviderKind.cloudDeepSeek => hasDeepSeekApiKey,
+      LlmProviderKind.cloudOpenAi => hasOpenAiApiKey,
+      LlmProviderKind.cloudClaude => hasClaudeApiKey,
       LlmProviderKind.localLlamaCpp => downloadedLocalIds.contains(candidate.id),
+      LlmProviderKind.agentAgy || LlmProviderKind.agentCodex => false,
     };
 
     if (isSpecReady(spec)) {
       return ResolvedQuickAiTarget(
-        model: resolveSpec(spec, cloudModelName: deepSeekModelName),
+        model: resolveSpec(
+          spec,
+          cloudModelName: deepSeekModelName,
+          openAiModelName: openAiModelName,
+          claudeModelName: claudeModelName,
+        ),
         thinkingLevel: clampThinkingLevel(spec.id, parsedLevel),
         ready: true,
       );
@@ -640,8 +800,12 @@ abstract final class LlmModelRegistry {
         preferredId: spec.id,
         hasCloudApiKey: hasDeepSeekApiKey,
         hasGeminiApiKey: hasGeminiApiKey,
+        hasOpenAiApiKey: hasOpenAiApiKey,
+        hasClaudeApiKey: hasClaudeApiKey,
         downloadedLocalIds: downloadedLocalIds,
         cloudModelName: deepSeekModelName,
+        openAiModelName: openAiModelName,
+        claudeModelName: claudeModelName,
       );
       if (fallback != null) {
         final level = fallback.isDeepSeek
@@ -656,7 +820,12 @@ abstract final class LlmModelRegistry {
     }
 
     return ResolvedQuickAiTarget(
-      model: resolveSpec(spec, cloudModelName: deepSeekModelName),
+      model: resolveSpec(
+        spec,
+        cloudModelName: deepSeekModelName,
+        openAiModelName: openAiModelName,
+        claudeModelName: claudeModelName,
+      ),
       thinkingLevel: clampThinkingLevel(spec.id, parsedLevel),
       ready: false,
       missingKeyProvider: spec.isCloud ? spec.providerKind : null,

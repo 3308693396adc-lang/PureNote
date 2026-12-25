@@ -720,11 +720,12 @@ class _PhotoJournalCover extends StatelessWidget {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.42, 1.0],
+                  stops: const [0.0, 0.28, 0.56, 1.0],
                   colors: [
-                    Colors.black.withValues(alpha: 0.12),
-                    Colors.black.withValues(alpha: 0.04),
-                    Colors.black.withValues(alpha: 0.66),
+                    Colors.black.withValues(alpha: 0.42),
+                    Colors.black.withValues(alpha: 0.06),
+                    Colors.black.withValues(alpha: 0.14),
+                    Colors.black.withValues(alpha: 0.78),
                   ],
                 ),
               ),
@@ -735,9 +736,9 @@ class _PhotoJournalCover extends StatelessWidget {
           top: 9,
           left: 10,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.2),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.46),
+              color: Colors.black.withValues(alpha: 0.64),
               borderRadius: BorderRadius.circular(999),
             ),
             child: Row(

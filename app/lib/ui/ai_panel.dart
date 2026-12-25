@@ -979,6 +979,8 @@ class AiPanelState extends State<AiPanel> {
   var _showLatest = false;
   var _hasCloudApiKey = false;
   var _hasGeminiApiKey = false;
+  var _hasOpenAiApiKey = false;
+  var _hasClaudeApiKey = false;
   final List<_TempAttachment> _tempAttachments = [];
 
   ProjectStore get _store => widget.host.projects;
@@ -986,6 +988,8 @@ class AiPanelState extends State<AiPanel> {
   Future<void> _refreshCloudKeyFlag() async {
     var hasDeepSeek = false;
     var hasGemini = false;
+    var hasOpenAi = false;
+    var hasClaude = false;
     try {
       final k = await widget.host.secrets.read();
       hasDeepSeek = k != null && k.trim().isNotEmpty;
@@ -998,11 +1002,28 @@ class AiPanelState extends State<AiPanel> {
     } catch (_) {
       hasGemini = false;
     }
+    try {
+      final ok = await widget.host.secrets.readOpenAiKey();
+      hasOpenAi = ok != null && ok.trim().isNotEmpty;
+    } catch (_) {
+      hasOpenAi = false;
+    }
+    try {
+      final ck = await widget.host.secrets.readClaudeKey();
+      hasClaude = ck != null && ck.trim().isNotEmpty;
+    } catch (_) {
+      hasClaude = false;
+    }
     if (mounted &&
-        (hasDeepSeek != _hasCloudApiKey || hasGemini != _hasGeminiApiKey)) {
+        (hasDeepSeek != _hasCloudApiKey ||
+            hasGemini != _hasGeminiApiKey ||
+            hasOpenAi != _hasOpenAiApiKey ||
+            hasClaude != _hasClaudeApiKey)) {
       setState(() {
         _hasCloudApiKey = hasDeepSeek;
         _hasGeminiApiKey = hasGemini;
+        _hasOpenAiApiKey = hasOpenAi;
+        _hasClaudeApiKey = hasClaude;
       });
     }
   }
@@ -1012,13 +1033,22 @@ class AiPanelState extends State<AiPanel> {
         preferredId: widget.host.settings.activeChatModelId,
         hasCloudApiKey: _hasCloudApiKey,
         hasGeminiApiKey: _hasGeminiApiKey,
+        hasOpenAiApiKey: _hasOpenAiApiKey,
+        hasClaudeApiKey: _hasClaudeApiKey,
         cloudModelName: widget.host.settings.aiModel,
+        openAiModelName: widget.host.settings.openaiModel,
+        claudeModelName: widget.host.settings.claudeModel,
       );
 
   bool _supportsVisionForResolved(ResolvedLlmModel? resolved) {
     if (resolved != null) {
       if (resolved.isLocal) return false;
-      if (resolved.isGemini) return resolved.spec.supportsVision;
+      if (resolved.isGemini ||
+          resolved.isOpenAiApi ||
+          resolved.isClaudeApi ||
+          resolved.isAgent) {
+        return resolved.spec.supportsVision;
+      }
       return scanSupportsVision(
         widget.host.settings.aiBaseUrl,
         widget.host.settings.aiModel,
@@ -1046,9 +1076,14 @@ class AiPanelState extends State<AiPanel> {
 
   Future<void> _selectChatThinkingLevel(
     String modelId,
-    AiThinkingLevel level,
-  ) async {
-    widget.host.settings.setChatThinkingLevel(modelId, level);
+    AiThinkingLevel level, {
+    LlmModelSpec? dynamicSpec,
+  }) async {
+    widget.host.settings.setChatThinkingLevel(
+      modelId,
+      level,
+      dynamicSpec: dynamicSpec,
+    );
     if (mounted) setState(() => _error = '');
     try {
       await widget.host.settings.save();
@@ -1236,6 +1271,8 @@ class AiPanelState extends State<AiPanel> {
     }
     String? deepSeekKey;
     String? geminiKey;
+    String? openAiKey;
+    String? claudeKey;
     try {
       deepSeekKey = await widget.host.secrets.read();
     } catch (_) {
@@ -1246,21 +1283,41 @@ class AiPanelState extends State<AiPanel> {
     } catch (_) {
       geminiKey = null;
     }
+    try {
+      openAiKey = await widget.host.secrets.readOpenAiKey();
+    } catch (_) {
+      openAiKey = null;
+    }
+    try {
+      claudeKey = await widget.host.secrets.readClaudeKey();
+    } catch (_) {
+      claudeKey = null;
+    }
     if (!mounted) return;
     final hasDeepSeekKey = deepSeekKey != null && deepSeekKey.trim().isNotEmpty;
     final hasGeminiKey = geminiKey != null && geminiKey.trim().isNotEmpty;
+    final hasOpenAiKey = openAiKey != null && openAiKey.trim().isNotEmpty;
+    final hasClaudeKey = claudeKey != null && claudeKey.trim().isNotEmpty;
     if (hasDeepSeekKey != _hasCloudApiKey ||
-        hasGeminiKey != _hasGeminiApiKey) {
+        hasGeminiKey != _hasGeminiApiKey ||
+        hasOpenAiKey != _hasOpenAiApiKey ||
+        hasClaudeKey != _hasClaudeApiKey) {
       setState(() {
         _hasCloudApiKey = hasDeepSeekKey;
         _hasGeminiApiKey = hasGeminiKey;
+        _hasOpenAiApiKey = hasOpenAiKey;
+        _hasClaudeApiKey = hasClaudeKey;
       });
     }
     final resolvedActive = widget.host.llmRouter.resolveActive(
       preferredId: widget.host.settings.activeChatModelId,
       hasCloudApiKey: hasDeepSeekKey,
       hasGeminiApiKey: hasGeminiKey,
+      hasOpenAiApiKey: hasOpenAiKey,
+      hasClaudeApiKey: hasClaudeKey,
       cloudModelName: widget.host.settings.aiModel,
+      openAiModelName: widget.host.settings.openaiModel,
+      claudeModelName: widget.host.settings.claudeModel,
     );
     final vision = _supportsVisionForResolved(resolvedActive);
     if (_turns.any((turn) => turn.hasImages) && !vision) {
@@ -1395,23 +1452,49 @@ class AiPanelState extends State<AiPanel> {
       return;
     }
     final useLocal = resolvedActive.isLocal;
+    final useAgent = resolvedActive.isAgent;
     final useGemini = resolvedActive.isGemini;
+    final useOpenAi = resolvedActive.isOpenAiApi;
+    final useClaude = resolvedActive.isClaudeApi;
     final activeModelId = resolvedActive.id;
     final activeModelLabel = resolvedActive.label;
-    final activeApiKey = useLocal
+    final activeApiKey = (useLocal || useAgent)
         ? ''
-        : (useGemini ? (geminiKey ?? '').trim() : (deepSeekKey ?? '').trim());
-    final activeBaseUrl = useGemini
-        ? geminiOfficialBaseUrl
-        : widget.host.settings.aiBaseUrl;
-    final activeApiModel = useLocal
+        : (useGemini
+              ? (geminiKey ?? '').trim()
+              : useOpenAi
+              ? (openAiKey ?? '').trim()
+              : useClaude
+              ? (claudeKey ?? '').trim()
+              : (deepSeekKey ?? '').trim());
+    final activeBaseUrl = useAgent
+        ? ''
+        : (useGemini
+              ? geminiOfficialBaseUrl
+              : useOpenAi
+              ? widget.host.settings.openaiBaseUrl
+              : useClaude
+              ? widget.host.settings.claudeBaseUrl
+              : widget.host.settings.aiBaseUrl);
+    final activeApiModel = (useLocal || useAgent)
         ? activeModelId
-        : (resolvedActive.spec.apiModelId.isNotEmpty
-              ? resolvedActive.spec.apiModelId
-              : widget.host.settings.aiModel);
+        : (useOpenAi
+              ? (widget.host.settings.openaiModel.trim().isNotEmpty
+                    ? widget.host.settings.openaiModel.trim()
+                    : openaiDefaultApiModel)
+              : useClaude
+              ? (widget.host.settings.claudeModel.trim().isNotEmpty
+                    ? widget.host.settings.claudeModel.trim()
+                    : claudeDefaultApiModel)
+              : (resolvedActive.spec.apiModelId.isNotEmpty
+                    ? resolvedActive.spec.apiModelId
+                    : widget.host.settings.aiModel));
     final activeThinkingLevel = useLocal
         ? null
-        : widget.host.settings.chatThinkingLevelFor(activeModelId);
+        : widget.host.settings.chatThinkingLevelFor(
+            activeModelId,
+            dynamicSpec: resolvedActive.spec,
+          );
     if (_restoringChat) {
       setState(
         () => _error = "Restoring your last chat. Please wait and retry.",
@@ -1562,17 +1645,19 @@ class AiPanelState extends State<AiPanel> {
         widget.host.llmRouter.createClientFor(
           activeModelId,
           thinkingLevel: activeThinkingLevel,
+          dynamicSpec: resolvedActive.spec,
         );
     _client = client;
     final assistant = _turns.last;
     final usageBase = activeBaseUrl;
     final usageModel = activeApiModel;
-    if (!useLocal) {
+    if (!useLocal && !useAgent) {
       assistant.extra['aiUsage'] = const AiUsage(missing: 1).toJson();
     } else {
       assistant.extra.remove('aiUsage');
     }
-    final toolsOn = !useLocal && widget.host.settings.aiAgentTools;
+    final toolsOn =
+        !useLocal && !useAgent && !useClaude && widget.host.settings.aiAgentTools;
     final tools = toolsOn
         ? agentToolDefinitions(phone: _phone.isSupported)
         : null;
@@ -1594,7 +1679,9 @@ class AiPanelState extends State<AiPanel> {
     ];
     Map<String, dynamic>? usageTotal;
     var usageMissing = false;
-    final maxRounds = useLocal ? 1 : maxAgentToolRounds;
+    final maxRounds = (useLocal || useAgent || useClaude)
+        ? 1
+        : maxAgentToolRounds;
     try {
       for (var round = 0; round < maxRounds; round++) {
         final calls = ToolCallAccumulator();
@@ -3514,48 +3601,38 @@ class AiPanelState extends State<AiPanel> {
 
     final String greeting;
     final String subtitle;
-    final IconData timeIcon;
 
     if (hour >= 5 && hour < 9) {
       greeting = zh ? '早安，随时开始吧' : 'Good morning, ready when you are';
       subtitle = zh
           ? '新的一天开始了，有什么想聊的或要整理的资料？'
           : 'A fresh morning — share a thought or study material anytime.';
-      timeIcon = Icons.wb_twilight_rounded;
     } else if (hour >= 9 && hour < 12) {
       greeting = zh ? '上午好，有什么我能帮你的吗？' : 'Good morning, how can I help today?';
       subtitle = zh
           ? '欢迎回来，直接提问、润色或拖入学习资料就好。'
           : 'Welcome back — ask a question or drop in notes whenever you like.';
-      timeIcon = Icons.wb_sunny_outlined;
     } else if (hour >= 12 && hour < 14) {
       greeting = zh ? '午安，欢迎回来，随时开始吧' : 'Welcome back, ready to get started';
       subtitle = zh
           ? '你好，让我们轻松开始聊天吧。'
           : 'Hi there — let’s pick up right where you feel comfortable.';
-      timeIcon = Icons.light_mode_outlined;
     } else if (hour >= 14 && hour < 18) {
       greeting = zh ? '下午好，有什么我能帮你的吗？' : 'Good afternoon, what’s on your mind?';
       subtitle = zh
           ? '需要梳理思路、查资料，还是把材料整理成脑图？随时告诉我。'
           : 'Whether exploring ideas or turning notes into a mind map, I’m here.';
-      timeIcon = Icons.wb_sunny_rounded;
     } else if (hour >= 18 && hour < 22) {
       greeting = zh ? '晚上好，让我们开始聊天吧' : 'Good evening, let’s start chatting';
       subtitle = zh
           ? '欢迎回来，随时把问题或想法发给我就好。'
           : 'Welcome back — share whatever you’re working through tonight.';
-      timeIcon = Icons.nights_stay_outlined;
     } else {
       greeting = zh ? '夜深了，欢迎回来，随时开始吧' : 'Still up? Whenever you’re ready';
       subtitle = zh
           ? '夜色温柔，慢慢聊，随时为你整理思路。'
           : 'Take your time — here whenever you want to think things through.';
-      timeIcon = Icons.bedtime_outlined;
     }
-
-    final clockStr =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 42, horizontal: 16),
@@ -3565,135 +3642,119 @@ class AiPanelState extends State<AiPanel> {
           constraints: BoxConstraints(
             maxWidth: math.min(streamMaxWidth, 560.0),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                key: const ValueKey('ai-welcome-badge'),
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: dark
-                        ? [
-                            paper.mistLavender,
-                            paper.menuSurface,
-                            paper.mistMint,
-                          ]
-                        : [
-                            paper.mistLavender,
-                            const Color(0xFFF6F9FF),
-                            paper.mistMint,
-                          ],
-                  ),
-                  border: Border.all(
-                    color: dark
-                        ? paper.menuActiveBorder
-                        : paper.tokens.borderRgb.withValues(alpha: 0.18),
-                    width: 1.0,
-                  ),
-                  boxShadow: dark
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.36),
-                            blurRadius: 20,
-                            offset: const Offset(0, 8),
-                          ),
-                        ]
-                      : [
-                          const BoxShadow(
-                            color: Color(0x164E67B8),
-                            blurRadius: 24,
-                            spreadRadius: 1,
-                            offset: Offset(0, 8),
-                          ),
-                          const BoxShadow(
-                            color: Color(0x0D1E2E5C),
-                            blurRadius: 6,
-                            offset: Offset(0, 2),
-                          ),
-                        ],
-                ),
-                child: Center(
-                  child: AiBrandIcon(
-                    brand:
-                        _resolvedActiveChatModel()?.brand ??
-                        LlmModelRegistry.brandForModelId(
-                          widget.host.settings.activeChatModelId,
-                        ),
-                    size: 28,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 20),
-              Text(
-                greeting,
-                textAlign: TextAlign.center,
-                style: EditorialStyle.mastheadTitle(context, size: 25).copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: paper.ink,
-                  height: 1.28,
-                  letterSpacing: -0.3,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                subtitle,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: paper.inkMuted,
-                  height: 1.58,
-                  fontSize: 13.8,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 13,
-                  vertical: 5.5,
-                ),
-                decoration: BoxDecoration(
-                  color: paper.menuSurface,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: paper.menuBorder, width: 0.95),
-                  boxShadow: dark
-                      ? null
-                      : const [
-                          BoxShadow(
-                            color: Color(0x0C2B3B6B),
-                            blurRadius: 12,
-                            offset: Offset(0, 4),
-                          ),
-                        ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      timeIcon,
-                      size: 13.5,
-                      color: dark
-                          ? paper.menuActiveInk
-                          : const Color(0xFF3E57BE),
+          child: ListenableBuilder(
+            listenable: Listenable.merge([
+              widget.host.agentAccounts,
+              widget.host.localModels,
+            ]),
+            builder: (context, _) {
+              final resolved = _resolvedActiveChatModel();
+              final agentReady = widget.host.agentAccounts.hasReadyAgent;
+              final agentSummary = widget.host.agentAccounts.connectionSummary(
+                zh: zh,
+              );
+              final permText = widget.host.settings.agentAllowFileEdits
+                  ? (zh ? '允许改文件' : 'Read & Edit')
+                  : (zh ? '只读' : 'Read-only');
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    key: const ValueKey('ai-welcome-badge'),
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: dark
+                            ? [
+                                paper.surfacePillWhiteTop,
+                                paper.surfacePillWhiteBottom,
+                              ]
+                            : [
+                                Colors.white.withValues(alpha: 0.98),
+                                paper.surfacePillWhiteBottom,
+                              ],
+                      ),
+                      boxShadow: paper.waterDropPillShadows,
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      clockStr,
-                      style: EditorialStyle.tabular(
-                        TextStyle(
-                          fontSize: 12.0,
-                          fontWeight: FontWeight.w600,
-                          color: paper.inkMuted,
+                    child: Center(
+                      child: AiBrandIcon(
+                        brand:
+                            resolved?.brand ??
+                            LlmModelRegistry.brandForModelId(
+                              widget.host.settings.activeChatModelId,
+                            ),
+                        size: 28,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    greeting,
+                    textAlign: TextAlign.center,
+                    style: EditorialStyle.mastheadTitle(context, size: 24)
+                        .copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: paper.ink,
+                          height: 1.28,
+                          letterSpacing: -0.35,
                         ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: paper.inkMuted,
+                      height: 1.58,
+                      fontSize: 13.6,
+                    ),
+                  ),
+                  if (agentReady) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      key: const ValueKey('ai-welcome-agent-status'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: paper.surfacePillWhiteTop.withValues(
+                          alpha: dark ? 0.72 : 0.86,
+                        ),
+                        borderRadius: BorderRadius.circular(999),
+                        boxShadow: paper.waterDropPillShadows,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Color(0xFF10B981),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            '$agentSummary · $permText',
+                            style: TextStyle(
+                              fontSize: 11.8,
+                              fontWeight: FontWeight.w600,
+                              color: paper.inkMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -4015,72 +4076,125 @@ class AiPanelState extends State<AiPanel> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final paper = PaperPalette.of(context);
-    final dark = theme.brightness == Brightness.dark;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     final project = _project;
 
     return Container(
       key: const ValueKey('ai-history-drawer'),
       width: 244,
-      decoration: BoxDecoration(
-        color: paper.menuSurface.withValues(alpha: dark ? 0.92 : 0.84),
-        border: Border(right: BorderSide(color: paper.menuBorder)),
-      ),
+      color: Colors.transparent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+            padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
                   children: [
-                    Icon(
-                      Icons.history_rounded,
-                      size: 15.5,
-                      color: paper.inkMuted,
-                    ),
-                    const SizedBox(width: 6),
                     Expanded(
-                      child: UiText(
-                        AppText.chatHistory,
-                        style: EditorialStyle.eyebrow(
-                          context,
-                        ).copyWith(color: paper.inkMuted),
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: UiText(
+                          AppText.chatHistory,
+                          style: EditorialStyle.eyebrow(
+                            context,
+                          ).copyWith(color: paper.inkMuted),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: _aiSection == 'history'
+                          ? (zh ? '返回当前对话' : 'Back to Chat')
+                          : (zh ? '历史归档' : 'Chat Archive'),
+                      child: IconButton(
+                        key: const ValueKey('ai-tab-history'),
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 30,
+                          height: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: () => setState(
+                          () => _aiSection =
+                              _aiSection == 'history' ? 'chat' : 'history',
+                        ),
+                        icon: Icon(
+                          _aiSection == 'history'
+                              ? Icons.chat_bubble_outline_rounded
+                              : Icons.inventory_2_outlined,
+                          size: 16,
+                          color: _aiSection == 'history'
+                              ? scheme.primary
+                              : paper.inkMuted,
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: paper.menuActiveFill,
-                    foregroundColor: paper.menuActiveInk,
-                    elevation: 0,
-                    minimumSize: const Size.fromHeight(38),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(color: paper.menuActiveBorder),
+                const SizedBox(height: 8),
+                SpringPressScale(
+                  enabled: !(_busySending || _restoringChat),
+                  pressedScale: 0.97,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          paper.surfacePillWhiteTop,
+                          paper.surfacePillWhiteBottom,
+                        ],
+                      ),
+                      boxShadow: paper.waterDropPillShadows,
+                    ),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: _busySending || _restoringChat ? null : _newChat,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9.5,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.add_rounded,
+                                size: 17,
+                                color: paper.tokens.accentText,
+                              ),
+                              const SizedBox(width: 6),
+                              UiText(
+                                'New Chat',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: paper.ink,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
-                  onPressed: _busySending || _restoringChat ? null : _newChat,
-                  icon: const Icon(Icons.add_comment_outlined, size: 16),
-                  label: const UiText('New Chat'),
                 ),
               ],
             ),
           ),
           if (!_loadingProjects && _projects.isNotEmpty) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Material(
-                color: paper.menuSurface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11),
-                  side: BorderSide(color: paper.menuBorder),
-                ),
+              padding: const EdgeInsets.fromLTRB(14, 0, 12, 8),
+              child: PureCloudOpticalSurface(
+                radius: 13,
+                tier: PureCloudOpticalTier.flatCard,
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(13),
                   onTap: _busySending ? null : _chooseConversation,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -4119,12 +4233,11 @@ class AiPanelState extends State<AiPanel> {
               ),
             ),
           ],
-          Divider(height: 1, color: paper.menuBorder),
           if (_skippedChatCount > 0)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              padding: const EdgeInsets.fromLTRB(14, 4, 12, 0),
               child: Text(
-                Localizations.localeOf(context).languageCode == 'zh'
+                zh
                     ? '已跳过 $_skippedChatCount 个异常/新版本文件（原文件已保留）'
                     : 'Skipped $_skippedChatCount unreadable/newer file(s)',
                 style: TextStyle(fontSize: 11, color: paper.inkMuted),
@@ -4145,7 +4258,7 @@ class AiPanelState extends State<AiPanel> {
                     ),
                   )
                 : ListView(
-                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 14),
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
                     children: [
                       for (var i = 0; i < _savedChats.length; i++) ...[
                         Builder(
@@ -4154,30 +4267,34 @@ class AiPanelState extends State<AiPanel> {
                             final id = '${chat['id']}';
                             final active = id == _chatId;
                             final title = _displayChatTitle(context, chat);
-                            return Material(
-                              color: active
-                                  ? paper.menuActiveFill
-                                  : Colors.transparent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                                side: active
-                                    ? BorderSide(
-                                        color: paper.menuActiveBorder,
-                                        width: 1,
-                                      )
-                                    : BorderSide.none,
-                              ),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(11),
-                                onTap: _busySending
-                                    ? null
-                                    : () {
-                                        if (_aiSection != 'chat') {
-                                          setState(() => _aiSection = 'chat');
-                                        }
-                                        _openSavedChat(chat);
-                                      },
-                                child: Padding(
+                            return DecoratedBox(
+                              decoration: active
+                                  ? BoxDecoration(
+                                      borderRadius: BorderRadius.circular(13),
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: [
+                                          paper.surfacePillWhiteTop,
+                                          paper.surfacePillWhiteBottom,
+                                        ],
+                                      ),
+                                      boxShadow: paper.waterDropPillShadows,
+                                    )
+                                  : const BoxDecoration(),
+                              child: Material(
+                                type: MaterialType.transparency,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(13),
+                                  onTap: _busySending
+                                      ? null
+                                      : () {
+                                          if (_aiSection != 'chat') {
+                                            setState(() => _aiSection = 'chat');
+                                          }
+                                          _openSavedChat(chat);
+                                        },
+                                  child: Padding(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
                                     vertical: 8.5,
@@ -4214,9 +4331,10 @@ class AiPanelState extends State<AiPanel> {
                                   ),
                                 ),
                               ),
-                            );
-                          },
-                        ),
+                            ),
+                          );
+                        },
+                      ),
                         if (i < _savedChats.length - 1)
                           const SizedBox(height: 3),
                       ],
@@ -4721,11 +4839,9 @@ class AiPanelState extends State<AiPanel> {
         }
         previousWidth = constraints.maxWidth;
         final dark = theme.brightness == Brightness.dark;
-        final chinese = Localizations.localeOf(context).languageCode == 'zh';
         final isMobileEmbedded =
             widget.embeddedInStudioShell &&
             (widget.shellIsMobile ?? (constraints.maxWidth < 768));
-        final topBarPad = constraints.maxWidth >= 640 ? 24.0 : 14.0;
         final wideStudio = constraints.maxWidth >= 680 && !compact;
         final autoOpenThreshold = widget.embeddedInStudioShell ? 760.0 : 860.0;
         final drawerOpen =
@@ -4782,8 +4898,15 @@ class AiPanelState extends State<AiPanel> {
                 ),
               ),
             if (!widget.embeddedInStudioShell)
-              Container(height: 1, color: paper.menuBorder),
-            if (constraints.maxWidth >= 720) _projectBar(),
+              Container(
+                height: 1,
+                color: paper.tokens.borderRgb.withValues(
+                  alpha: dark ? 0.08 : 0.10,
+                ),
+              ),
+            if (constraints.maxWidth >= 720 &&
+                (!widget.embeddedInStudioShell || _project != null))
+              _projectBar(),
             if (_imageDrafts.isNotEmpty) _buildImageDraftsStrip(paper, scheme),
             if (_preparingImage) const LinearProgressIndicator(minHeight: 2),
             if (!_preparingImage &&
@@ -4903,10 +5026,6 @@ class AiPanelState extends State<AiPanel> {
                   disabledBackgroundColor: sendBg,
                   disabledForegroundColor: sendFg,
                 );
-                final activeBorderColor = dark
-                    ? const Color(0xFF5D7BE0).withValues(alpha: 0.65)
-                    : const Color(0xFF9BB4F5);
-                final idleBorderColor = paper.menuBorder;
 
                 final composerContent = Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5022,7 +5141,10 @@ class AiPanelState extends State<AiPanel> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: ListenableBuilder(
-                              listenable: widget.host.localModels,
+                              listenable: Listenable.merge([
+                                widget.host.localModels,
+                                widget.host.agentAccounts,
+                              ]),
                               builder: (context, _) {
                                 final activeResolved =
                                     _resolvedActiveChatModel();
@@ -5041,6 +5163,8 @@ class AiPanelState extends State<AiPanel> {
                                         host: widget.host,
                                         hasCloudApiKey: _hasCloudApiKey,
                                         hasGeminiApiKey: _hasGeminiApiKey,
+                                        hasOpenAiApiKey: _hasOpenAiApiKey,
+                                        hasClaudeApiKey: _hasClaudeApiKey,
                                         activeModelId: widget
                                             .host
                                             .settings
@@ -5066,11 +5190,15 @@ class AiPanelState extends State<AiPanel> {
                                                   'ai-chat-thinking-switcher',
                                                 ),
                                                 modelId: activeResolved.id,
+                                                dynamicSpec:
+                                                    activeResolved.spec,
                                                 selectedLevel: widget
                                                     .host
                                                     .settings
                                                     .chatThinkingLevelFor(
                                                       activeResolved.id,
+                                                      dynamicSpec:
+                                                          activeResolved.spec,
                                                     ),
                                                 enabled:
                                                     !_streaming &&
@@ -5080,6 +5208,8 @@ class AiPanelState extends State<AiPanel> {
                                                     _selectChatThinkingLevel(
                                                       activeResolved.id,
                                                       level,
+                                                      dynamicSpec:
+                                                          activeResolved.spec,
                                                     ),
                                               ),
                                             )
@@ -5148,58 +5278,18 @@ class AiPanelState extends State<AiPanel> {
                   ],
                 );
 
-                final pod = DecoratedBox(
+                final pod = PureCloudOpticalSurface(
                   key: const ValueKey('ai-floating-input-pod'),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      ultraCompact ? 18 : (compact ? 20 : 24),
-                    ),
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: dark
-                          ? [
-                              paper.menuSurface,
-                              Color.lerp(
-                                paper.menuSurface,
-                                paper.surface,
-                                0.35,
-                              )!,
-                            ]
-                          : [
-                              const Color(0xFFFFFFFF),
-                              paper.menuSurface,
-                            ],
-                    ),
-                    border: Border.all(
-                      color: hasDraft ? activeBorderColor : idleBorderColor,
-                      width: hasDraft ? 1.15 : 1.0,
-                    ),
-                    boxShadow: dark
-                        ? paper.menuShadows
-                        : const [
-                            BoxShadow(
-                              color: Color(0x0A1E2E5C),
-                              blurRadius: 8,
-                              offset: Offset(0, 2),
-                            ),
-                            BoxShadow(
-                              color: Color(0x162B3B6B),
-                              blurRadius: 28,
-                              spreadRadius: -3,
-                              offset: Offset(0, 10),
-                            ),
-                          ],
+                  radius: ultraCompact ? 18 : (compact ? 20 : 24),
+                  tier: PureCloudOpticalTier.elevated,
+                  hovered: hasDraft,
+                  padding: EdgeInsets.fromLTRB(
+                    ultraCompact ? 8 : (compact ? 12 : 14),
+                    ultraCompact ? 4 : (compact ? 8 : 11),
+                    ultraCompact ? 8 : (compact ? 10 : 12),
+                    ultraCompact ? 4 : (compact ? 8 : 10),
                   ),
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      ultraCompact ? 8 : (compact ? 12 : 14),
-                      ultraCompact ? 4 : (compact ? 8 : 11),
-                      ultraCompact ? 8 : (compact ? 10 : 12),
-                      ultraCompact ? 4 : (compact ? 8 : 10),
-                    ),
-                    child: composerContent,
-                  ),
+                  child: composerContent,
                 );
 
                 return Padding(
@@ -5222,32 +5312,16 @@ class AiPanelState extends State<AiPanel> {
           ],
         );
 
-        final sectionBar = Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1180),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(topBarPad, 6, topBarPad, 6),
-              child: CloudGlassSegmentedBar<String>(
-                key: const ValueKey('ai-section-pill'),
-                allowReselect: true,
-                selected: _aiSection,
-                onChanged: (next) => setState(() => _aiSection = next),
-                items: [
-                  SpringSegmentItem<String>(
-                    value: 'chat',
-                    label: chinese ? '当前对话' : 'Current Chat',
-                    itemKey: const ValueKey('ai-tab-chat'),
-                  ),
-                  SpringSegmentItem<String>(
-                    value: 'history',
-                    label: chinese ? '历史归档' : 'Chat Archive',
-                    itemKey: const ValueKey('ai-tab-history'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
+        final framedMainColumn = widget.embeddedInStudioShell && wideStudio
+            ? Padding(
+                padding: EdgeInsets.fromLTRB(drawerOpen ? 0 : 10, 4, 10, 10),
+                child: PureCloudOpticalSurface(
+                  radius: 26,
+                  tier: PureCloudOpticalTier.stage,
+                  child: mainColumn,
+                ),
+              )
+            : mainColumn;
 
         final activeBody = !isMobileEmbedded && _aiSection == 'history'
             ? _buildHistoryArchiveView(context, maxWidth: constraints.maxWidth)
@@ -5256,10 +5330,10 @@ class AiPanelState extends State<AiPanel> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _historyDrawer(context),
-                        Expanded(child: mainColumn),
+                        Expanded(child: framedMainColumn),
                       ],
                     )
-                  : mainColumn);
+                  : framedMainColumn);
 
         final bodyShell = Material(
           type: MaterialType.transparency,
@@ -5267,13 +5341,7 @@ class AiPanelState extends State<AiPanel> {
             padding: EdgeInsets.only(
               top: isMobileEmbedded ? 0 : media.padding.top,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!isMobileEmbedded && !ultraCompact) sectionBar,
-                Expanded(child: activeBody),
-              ],
-            ),
+            child: activeBody,
           ),
         );
 

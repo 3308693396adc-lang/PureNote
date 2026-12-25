@@ -401,9 +401,6 @@ class AppShellState extends State<AppShell> with TickerProviderStateMixin {
                                   ),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(999),
-                                    side: BorderSide(
-                                      color: paper.refractBottomColor,
-                                    ),
                                   ),
                                 ),
                                 onPressed: canPickScope

@@ -20,6 +20,7 @@ import 'direct_cloud_login_dialogs.dart';
 import 'library_transfer.dart';
 import 'llm_model_switcher.dart';
 import 'local_llm_models_page.dart';
+import 'remote_agents_settings_page.dart';
 import 'trash_page.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -45,9 +46,13 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   var _configured = false;
   var _geminiConfigured = false;
+  var _openaiConfigured = false;
+  var _claudeConfigured = false;
   var _busy = false;
   var _keyUnavailable = false;
   var _geminiKeyUnavailable = false;
+  var _openaiKeyUnavailable = false;
+  var _claudeKeyUnavailable = false;
   late double _fontScale;
 
   AppHost get host => widget.host;
@@ -82,6 +87,10 @@ class _SettingsPageState extends State<SettingsPage> {
     var deepSeekUnavailable = false;
     var geminiConfigured = false;
     var geminiUnavailable = false;
+    var openaiConfigured = false;
+    var openaiUnavailable = false;
+    var claudeConfigured = false;
+    var claudeUnavailable = false;
     try {
       final value = await host.secrets.read();
       deepSeekConfigured = value != null && value.isNotEmpty;
@@ -94,12 +103,28 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (_) {
       geminiUnavailable = true;
     }
+    try {
+      final value = await host.secrets.readOpenAiKey();
+      openaiConfigured = value != null && value.isNotEmpty;
+    } catch (_) {
+      openaiUnavailable = true;
+    }
+    try {
+      final value = await host.secrets.readClaudeKey();
+      claudeConfigured = value != null && value.isNotEmpty;
+    } catch (_) {
+      claudeUnavailable = true;
+    }
     if (mounted) {
       setState(() {
         _configured = deepSeekConfigured;
         _keyUnavailable = deepSeekUnavailable;
         _geminiConfigured = geminiConfigured;
         _geminiKeyUnavailable = geminiUnavailable;
+        _openaiConfigured = openaiConfigured;
+        _openaiKeyUnavailable = openaiUnavailable;
+        _claudeConfigured = claudeConfigured;
+        _claudeKeyUnavailable = claudeUnavailable;
       });
     }
   }
@@ -520,6 +545,230 @@ class _SettingsPageState extends State<SettingsPage> {
         });
       }
       _toast('已清除密钥');
+    });
+  }
+
+  Future<void> _openOpenAiApiKeyDialog() async {
+    var entered = '';
+    var modelName = host.settings.openaiModel;
+    var baseUrl = host.settings.openaiBaseUrl;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Row(
+          children: [
+            AiBrandIcon(brand: AiBrand.openai, size: 20),
+            SizedBox(width: 9),
+            Expanded(child: UiText('GPT (OpenAI) API Key')),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                key: const ValueKey('settings-openai-api-key-input'),
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (value) => entered = value,
+                decoration: InputDecoration(
+                  labelText: 'OpenAI API Key',
+                  hintText: uiLabel(
+                    dialog,
+                    _openaiConfigured ? '留空保留已有密钥' : '仅在此输入密钥',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                initialValue: modelName,
+                autocorrect: false,
+                onChanged: (v) => modelName = v,
+                decoration: InputDecoration(
+                  labelText: zh ? '模型名称（选填）' : 'Model (optional)',
+                  hintText: 'gpt-5.4',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                initialValue: baseUrl,
+                autocorrect: false,
+                onChanged: (v) => baseUrl = v,
+                decoration: InputDecoration(
+                  labelText: zh ? '接口地址（选填）' : 'Base URL (optional)',
+                  hintText: 'https://api.openai.com/v1',
+                ),
+              ),
+              const SizedBox(height: 10),
+              UiText(
+                '密钥仅保存在本机安全存储，禁止同步、备份与写入日志。',
+                style: Theme.of(dialog).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (_openaiConfigured || _openaiKeyUnavailable)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 'clear'),
+              child: const UiText('清除密钥'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const UiText('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'save'),
+            child: const UiText('保存密钥'),
+          ),
+        ],
+      ),
+    );
+    entered = entered.trim();
+    if (action == null || !mounted) return;
+    if (action == 'clear') {
+      await _run(() async {
+        await host.secrets.writeOpenAiKey(null);
+        if (mounted) {
+          setState(() {
+            _openaiConfigured = false;
+            _openaiKeyUnavailable = false;
+          });
+        }
+        _toast('已清除密钥');
+      });
+      return;
+    }
+    await _run(() async {
+      if (entered.isNotEmpty) {
+        await host.secrets.writeOpenAiKey(entered);
+      }
+      final nextModel = modelName.trim().isEmpty ? 'gpt-5.4' : modelName.trim();
+      final nextUrl = baseUrl.trim().isEmpty
+          ? 'https://api.openai.com/v1'
+          : baseUrl.trim();
+      host.settings.openaiModel = nextModel;
+      host.settings.openaiBaseUrl = nextUrl;
+      await _persist();
+      await _readKeyStatus();
+      _toast(entered.isNotEmpty ? '密钥已安全保存' : '已更新配置');
+    });
+  }
+
+  Future<void> _openClaudeApiKeyDialog() async {
+    var entered = '';
+    var modelName = host.settings.claudeModel;
+    var baseUrl = host.settings.claudeBaseUrl;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Row(
+          children: [
+            AiBrandIcon(brand: AiBrand.claude, size: 20),
+            SizedBox(width: 9),
+            Expanded(child: UiText('Claude API Key')),
+          ],
+        ),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                key: const ValueKey('settings-claude-api-key-input'),
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (value) => entered = value,
+                decoration: InputDecoration(
+                  labelText: 'Claude API Key',
+                  hintText: uiLabel(
+                    dialog,
+                    _claudeConfigured ? '留空保留已有密钥' : '仅在此输入密钥',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                initialValue: modelName,
+                autocorrect: false,
+                onChanged: (v) => modelName = v,
+                decoration: InputDecoration(
+                  labelText: zh ? '模型名称（选填）' : 'Model (optional)',
+                  hintText: 'claude-sonnet-4-5',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                initialValue: baseUrl,
+                autocorrect: false,
+                onChanged: (v) => baseUrl = v,
+                decoration: InputDecoration(
+                  labelText: zh ? '接口地址（选填）' : 'Base URL (optional)',
+                  hintText: 'https://api.anthropic.com',
+                ),
+              ),
+              const SizedBox(height: 10),
+              UiText(
+                '密钥仅保存在本机安全存储，禁止同步、备份与写入日志。',
+                style: Theme.of(dialog).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          if (_claudeConfigured || _claudeKeyUnavailable)
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, 'clear'),
+              child: const UiText('清除密钥'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const UiText('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'save'),
+            child: const UiText('保存密钥'),
+          ),
+        ],
+      ),
+    );
+    entered = entered.trim();
+    if (action == null || !mounted) return;
+    if (action == 'clear') {
+      await _run(() async {
+        await host.secrets.writeClaudeKey(null);
+        if (mounted) {
+          setState(() {
+            _claudeConfigured = false;
+            _claudeKeyUnavailable = false;
+          });
+        }
+        _toast('已清除密钥');
+      });
+      return;
+    }
+    await _run(() async {
+      if (entered.isNotEmpty) {
+        await host.secrets.writeClaudeKey(entered);
+      }
+      final nextModel = modelName.trim().isEmpty
+          ? 'claude-sonnet-4-5'
+          : modelName.trim();
+      final nextUrl = baseUrl.trim().isEmpty
+          ? 'https://api.anthropic.com'
+          : baseUrl.trim();
+      host.settings.claudeModel = nextModel;
+      host.settings.claudeBaseUrl = nextUrl;
+      await _persist();
+      await _readKeyStatus();
+      _toast(entered.isNotEmpty ? '密钥已安全保存' : '已更新配置');
     });
   }
 
@@ -1152,6 +1401,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _aiSection() {
     final settings = host.settings;
+    final theme = Theme.of(context);
+    final paper = PaperPalette.of(context);
     final defaultSupportsThinking = LlmModelRegistry.supportsThinkingFor(
       settings.defaultAiModelId,
     );
@@ -1159,7 +1410,10 @@ class _SettingsPageState extends State<SettingsPage> {
       title: 'AI',
       children: [
         ListenableBuilder(
-          listenable: host.localModels,
+          listenable: Listenable.merge([
+            host.localModels,
+            host.agentAccounts,
+          ]),
           builder: (context, _) {
             final readyCount = host.localModels.downloadedModelIds.length;
             final zh = Localizations.localeOf(context).languageCode == 'zh';
@@ -1168,45 +1422,39 @@ class _SettingsPageState extends State<SettingsPage> {
                 : (zh
                       ? '已下载 $readyCount 个本地模型'
                       : '$readyCount local model(s) ready');
+            final agentSummary = host.agentAccounts.connectionSummary(zh: zh);
+            final permLabel = settings.agentAllowFileEdits
+                ? (zh ? '可改文件' : 'Read/Write')
+                : (zh ? '只读电脑文件' : 'Read-only');
+            final extraConfigured = <String>[
+              if (_geminiConfigured) 'Gemini',
+              if (_openaiConfigured) 'GPT',
+              if (_claudeConfigured) 'Claude',
+              if (readyCount > 0) (zh ? '本地($readyCount)' : 'Local($readyCount)'),
+            ];
+            final moreSubtitle = extraConfigured.isEmpty
+                ? (zh
+                      ? 'Gemini / GPT / Claude API · 本地模型 · 默认偏好'
+                      : 'Gemini / GPT / Claude APIs, local models & defaults')
+                : (zh
+                      ? '已配置：${extraConfigured.join(' · ')}'
+                      : 'Configured: ${extraConfigured.join(' · ')}');
+
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Builder(
-                  builder: (tileCtx) => _customLeadingTile(
-                    tileKey: const ValueKey('settings-default-model-tile'),
-                    leading: AiBrandBadge.forModelId(
-                      settings.defaultAiModelId,
-                    ),
-                    title: '默认模型',
-                    subtitle: _currentDefaultModelSummary(tileCtx),
-                    rawSubtitle: true,
-                    onTap: () => unawaited(_chooseDefaultModel(tileCtx)),
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Builder(
-                  builder: (tileCtx) => _customLeadingTile(
-                    tileKey: const ValueKey('settings-default-thinking-tile'),
-                    leading: const IconBadge(Icons.psychology_alt_outlined),
-                    title: '默认思考程度',
-                    subtitle: _currentDefaultThinkingSummary(tileCtx),
-                    rawSubtitle: true,
-                    onTap: defaultSupportsThinking
-                        ? () => unawaited(_chooseDefaultThinkingLevel(tileCtx))
-                        : null,
-                  ),
-                ),
-                const SizedBox(height: 2),
                 _customLeadingTile(
-                  tileKey: const ValueKey('settings-gemini-api-key-tile'),
+                  tileKey: const ValueKey('settings-remote-agents-tile'),
                   leading: const AiBrandBadge(brand: AiBrand.gemini),
-                  title: 'Gemini API Key',
-                  subtitle: _geminiKeyUnavailable
-                      ? '安全存储暂不可用'
-                      : _geminiConfigured
-                      ? '已安全配置'
-                      : '尚未配置',
-                  onTap: _openGeminiApiKeyDialog,
+                  title: zh ? '桌面智能体（AGY · Codex）' : 'Desktop Agents (AGY · Codex)',
+                  subtitle: '$agentSummary · $permLabel',
+                  rawSubtitle: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                      builder: (_) => RemoteAgentsSettingsPage(host: host),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 2),
                 _customLeadingTile(
@@ -1221,17 +1469,116 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: _openApiKeyDialog,
                 ),
                 const SizedBox(height: 2),
-                _customLeadingTile(
-                  tileKey: const ValueKey('settings-local-models-tile'),
-                  leading: const AiBrandBadge(brand: AiBrand.qwen),
-                  title: '本地模型管理',
-                  subtitle: localSummary,
-                  rawSubtitle: true,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => LocalLlmModelsPage(host: host),
+                Theme(
+                  data: theme.copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    key: const ValueKey('settings-more-ai-expansion'),
+                    initiallyExpanded: false,
+                    tilePadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 2,
                     ),
+                    childrenPadding: EdgeInsets.zero,
+                    leading: const IconBadge(Icons.auto_awesome_outlined),
+                    title: Text(
+                      zh ? '更多模型与 API' : 'More Models & APIs',
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: paper.ink,
+                      ),
+                    ),
+                    subtitle: Text(
+                      moreSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: paper.inkMuted,
+                      ),
+                    ),
+                    children: [
+                      _customLeadingTile(
+                        tileKey: const ValueKey('settings-gemini-api-key-tile'),
+                        leading: const AiBrandBadge(brand: AiBrand.gemini),
+                        title: 'Gemini API Key',
+                        subtitle: _geminiKeyUnavailable
+                            ? '安全存储暂不可用'
+                            : _geminiConfigured
+                            ? '已安全配置'
+                            : '尚未配置',
+                        onTap: _openGeminiApiKeyDialog,
+                      ),
+                      const SizedBox(height: 2),
+                      _customLeadingTile(
+                        tileKey: const ValueKey('settings-openai-api-key-tile'),
+                        leading: const AiBrandBadge(brand: AiBrand.openai),
+                        title: 'GPT (OpenAI) API Key',
+                        subtitle: _openaiKeyUnavailable
+                            ? '安全存储暂不可用'
+                            : _openaiConfigured
+                            ? '已安全配置'
+                            : '尚未配置',
+                        onTap: _openOpenAiApiKeyDialog,
+                      ),
+                      const SizedBox(height: 2),
+                      _customLeadingTile(
+                        tileKey: const ValueKey('settings-claude-api-key-tile'),
+                        leading: const AiBrandBadge(brand: AiBrand.claude),
+                        title: 'Claude API Key',
+                        subtitle: _claudeKeyUnavailable
+                            ? '安全存储暂不可用'
+                            : _claudeConfigured
+                            ? '已安全配置'
+                            : '尚未配置',
+                        onTap: _openClaudeApiKeyDialog,
+                      ),
+                      const SizedBox(height: 2),
+                      _customLeadingTile(
+                        tileKey: const ValueKey('settings-local-models-tile'),
+                        leading: const AiBrandBadge(brand: AiBrand.qwen),
+                        title: '本地模型管理',
+                        subtitle: localSummary,
+                        rawSubtitle: true,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                            builder: (_) => LocalLlmModelsPage(host: host),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Builder(
+                        builder: (tileCtx) => _customLeadingTile(
+                          tileKey: const ValueKey('settings-default-model-tile'),
+                          leading: AiBrandBadge.forModelId(
+                            settings.defaultAiModelId,
+                          ),
+                          title: '默认模型',
+                          subtitle: _currentDefaultModelSummary(tileCtx),
+                          rawSubtitle: true,
+                          onTap: () => unawaited(_chooseDefaultModel(tileCtx)),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Builder(
+                        builder: (tileCtx) => _customLeadingTile(
+                          tileKey: const ValueKey(
+                            'settings-default-thinking-tile',
+                          ),
+                          leading: const IconBadge(
+                            Icons.psychology_alt_outlined,
+                          ),
+                          title: '默认思考程度',
+                          subtitle: _currentDefaultThinkingSummary(tileCtx),
+                          rawSubtitle: true,
+                          onTap: defaultSupportsThinking
+                              ? () => unawaited(
+                                  _chooseDefaultThinkingLevel(tileCtx),
+                                )
+                              : null,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],

@@ -1291,9 +1291,15 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     library.section == 'all' ||
                     library.section == 'recent'
               : !isMobile || (!inSubpage && library.section != 'all');
+          final maxDesktopCols = (panelW / 248).floor().clamp(2, 4);
           final bookCols = _desktop
-              ? (panelW / 248).floor().clamp(2, 4)
-              : panelW >= 800 ? 4 : (panelW >= 540 ? 3 : 2);
+              ? (browserItems.length >= 2 &&
+                        browserItems.length < maxDesktopCols
+                    ? browserItems.length
+                    : maxDesktopCols)
+              : panelW >= 800
+              ? 4
+              : (panelW >= 540 ? 3 : 2);
           final colGap = _desktop
               ? 14.0
               : (bookCols >= 4 ? 22.0 : (bookCols == 3 ? 18.0 : 14.0));

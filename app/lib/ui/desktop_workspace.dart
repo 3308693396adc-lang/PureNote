@@ -189,10 +189,6 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     final tokens = paper.tokens;
     final dark = tokens.isDark;
     const stageRadiusValue = 26.0;
-    final stageRadius = BorderRadius.circular(stageRadiusValue);
-    final stageBorderColor = dark
-        ? tokens.refractRgb.withValues(alpha: 0.14)
-        : tokens.refractRgb.withValues(alpha: 0.34);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -235,40 +231,6 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           expandedWidth: expandedWidth,
         );
 
-        final stageDecoration = BoxDecoration(
-          borderRadius: stageRadius,
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              tokens.surfacePanelTopSolid.withValues(alpha: dark ? 0.82 : 0.66),
-              tokens.surfacePanelBottomSolid.withValues(
-                alpha: dark ? 0.76 : 0.54,
-              ),
-            ],
-          ),
-          border: Border.all(color: stageBorderColor, width: 0.85),
-          // PureCloud `.cg-floating-stage` constant diffused elevation without pop.
-          boxShadow: [
-            BoxShadow(
-              color: (dark ? Colors.black : tokens.shadowRgb).withValues(
-                alpha: dark ? 0.42 : 0.14,
-              ),
-              blurRadius: 24,
-              spreadRadius: -4,
-              offset: const Offset(0, 10),
-            ),
-            BoxShadow(
-              color: (dark ? Colors.black : tokens.shadowRgb).withValues(
-                alpha: dark ? 0.22 : 0.07,
-              ),
-              blurRadius: 8,
-              spreadRadius: -2,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        );
-
         // Keep this ancestry identical at rest, in motion and on reversal.
         // Only the sidebar's outer constraints follow the animation.
         return Stack(
@@ -292,57 +254,29 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
-                    child: DecoratedBox(
-                      decoration: stageDecoration,
-                      child: ClipRRect(
-                        borderRadius: stageRadius,
-                        child: Stack(
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _toolbar(paper, stageWidth: stageWidth),
-                                Expanded(
-                                  // Keep both edges (including the actions) visible while the
-                                  // live list is locked to its last committed layout.
-                                  child: LayoutBuilder(
-                                    builder: (_, box) => FittedBox(
-                                      fit: BoxFit.fill,
-                                      alignment: Alignment.topLeft,
-                                      child: SizedBox(
-                                        width: stageWidth,
-                                        height: box.maxHeight,
-                                        child: shelf,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            // PureCloud `.cg-floating-stage` top specular glint.
-                            Positioned(
-                              top: 0,
-                              left: 24,
-                              right: 24,
-                              height: 1.3,
-                              child: IgnorePointer(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        Colors.white.withValues(alpha: 0.0),
-                                        Colors.white.withValues(
-                                          alpha: dark ? 0.15 : 0.78,
-                                        ),
-                                        Colors.white.withValues(alpha: 0.0),
-                                      ],
-                                    ),
-                                  ),
+                    child: PureCloudOpticalSurface(
+                      radius: stageRadiusValue,
+                      tier: PureCloudOpticalTier.stage,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _toolbar(paper, stageWidth: stageWidth),
+                          Expanded(
+                            // Keep both edges (including the actions) visible while the
+                            // live list is locked to its last committed layout.
+                            child: LayoutBuilder(
+                              builder: (_, box) => FittedBox(
+                                fit: BoxFit.fill,
+                                alignment: Alignment.topLeft,
+                                child: SizedBox(
+                                  width: stageWidth,
+                                  height: box.maxHeight,
+                                  child: shelf,
                                 ),
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -622,7 +556,15 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
               ),
             ),
           ),
-          Divider(height: 18, indent: 8, endIndent: 8, color: tokens.border),
+          const SizedBox(height: 10),
+          if (!rail)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FadeTransition(
+                opacity: _labels,
+                child: _heading(zh ? '更多' : 'More'),
+              ),
+            ),
           if (widget.onFocus != null)
             _NavigationItem(
               key: const ValueKey('desktop-focus'),
@@ -846,7 +788,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: paper.tokens.border)),
+        border: Border(
+          bottom: BorderSide(
+            color: paper.tokens.borderRgb.withValues(
+              alpha: paper.tokens.isDark ? 0.08 : 0.10,
+            ),
+          ),
+        ),
       ),
       child: SizedBox(
         key: const ValueKey('desktop-toolbar'),
@@ -974,8 +922,8 @@ class _DirectoryExpandButton extends StatelessWidget {
                   curve: DesktopMotion.springSidebar,
                   child: Icon(
                     Icons.chevron_right_rounded,
-                    size: 16.5,
-                    color: paper.inkMuted,
+                    size: 14.5,
+                    color: paper.inkMuted.withValues(alpha: open ? 0.82 : 0.48),
                   ),
                 ),
               ),
@@ -1007,23 +955,17 @@ class _DesktopNavSelectionPill extends StatelessWidget {
           end: Alignment.bottomCenter,
           colors: dark
               ? [
-                  Color.lerp(tokens.selectedFill, Colors.white, 0.06)!,
+                  Color.lerp(tokens.selectedFill, Colors.white, 0.07)!,
                   tokens.surfaceCardBottomSolid.withValues(alpha: 0.90),
                 ]
               : [
+                  Colors.white.withValues(alpha: 0.96),
                   Color.lerp(
-                    tokens.surfaceCardTopSolid,
-                    Colors.white,
-                    tokens.isNeutral ? 0.0 : 0.45,
-                  )!.withValues(alpha: 0.96),
-                  tokens.selectedFill.withValues(alpha: 0.90),
+                    tokens.surfaceCardBottomSolid,
+                    tokens.selectedFill,
+                    0.35,
+                  )!.withValues(alpha: 0.92),
                 ],
-        ),
-        border: Border.all(
-          color: dark
-              ? Colors.white.withValues(alpha: 0.10)
-              : tokens.accent.withValues(alpha: tokens.isNeutral ? .18 : .30),
-          width: 0.85,
         ),
         boxShadow: paper.waterDropPillShadows,
       ),

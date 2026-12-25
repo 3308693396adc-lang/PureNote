@@ -842,6 +842,15 @@ void main() {
         await tester.pumpAndSettle();
 
         final scroller = find.byType(Scrollable).first;
+        final remoteAgentsTile = find.byKey(
+          const ValueKey('settings-remote-agents-tile'),
+        );
+        final deepSeekKeyTile = find.byKey(
+          const ValueKey('settings-api-key-tile'),
+        );
+        final moreAiExpansion = find.byKey(
+          const ValueKey('settings-more-ai-expansion'),
+        );
         final defaultModelTile = find.byKey(
           const ValueKey('settings-default-model-tile'),
         );
@@ -851,15 +860,29 @@ void main() {
         final geminiKeyTile = find.byKey(
           const ValueKey('settings-gemini-api-key-tile'),
         );
-        final deepSeekKeyTile = find.byKey(
-          const ValueKey('settings-api-key-tile'),
-        );
         final localModelsTile = find.byKey(
           const ValueKey('settings-local-models-tile'),
         );
 
         await tester.scrollUntilVisible(
-          localModelsTile,
+          moreAiExpansion,
+          180,
+          scrollable: scroller,
+        );
+        await tester.pumpAndSettle();
+
+        // Top-level AI section keeps desktop agents & DeepSeek front-and-center,
+        // while folding secondary APIs, local models, and defaults cleanly.
+        expect(remoteAgentsTile, findsOneWidget);
+        expect(deepSeekKeyTile, findsOneWidget);
+        expect(moreAiExpansion, findsOneWidget);
+        expect(geminiKeyTile, findsNothing);
+
+        await tester.tap(moreAiExpansion);
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          defaultThinkingTile,
           180,
           scrollable: scroller,
         );
@@ -923,7 +946,7 @@ void main() {
         // Change default model to Gemini Carbon and default thinking to High.
         await tester.scrollUntilVisible(
           defaultModelTile,
-          -180,
+          180,
           scrollable: scroller,
         );
         await tester.pumpAndSettle();

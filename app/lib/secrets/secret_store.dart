@@ -12,6 +12,8 @@ class SecretStore {
   static const keyName = 'deepseek_api_key';
   static const deepseekSlot = 'deepseek';
   static const geminiSlot = 'gemini';
+  static const openaiSlot = 'openai';
+  static const claudeSlot = 'claude';
   static const _channel = MethodChannel('app.recording/secrets');
   static const _testIsolation = bool.fromEnvironment(
     'RECORDING_TEST_ISOLATE_SECRETS',
@@ -31,6 +33,38 @@ class SecretStore {
   Future<void> writeGeminiKey(String? value) {
     if (runtimeType != SecretStore) return Future.value();
     return _writeSlot(geminiSlot, value);
+  }
+
+  Future<String?> readOpenAiKey() {
+    if (runtimeType != SecretStore) return Future.value(null);
+    return _readSlot(openaiSlot);
+  }
+
+  Future<void> writeOpenAiKey(String? value) {
+    if (runtimeType != SecretStore) return Future.value();
+    return _writeSlot(openaiSlot, value);
+  }
+
+  Future<String?> readClaudeKey() {
+    if (runtimeType != SecretStore) return Future.value(null);
+    return _readSlot(claudeSlot);
+  }
+
+  Future<void> writeClaudeKey(String? value) {
+    if (runtimeType != SecretStore) return Future.value();
+    return _writeSlot(claudeSlot, value);
+  }
+
+  /// Generic encrypted slot accessor used by agent bridge tokens and isolated profiles.
+  /// Legacy test subclasses that do not override [readSlot]/[writeSlot] safely return null.
+  Future<String?> readSlot(String slot) {
+    if (runtimeType != SecretStore) return Future.value(null);
+    return _readSlot(slot);
+  }
+
+  Future<void> writeSlot(String slot, String? value) {
+    if (runtimeType != SecretStore) return Future.value();
+    return _writeSlot(slot, value);
   }
 
   Future<String?> _readSlot(String slot) async {
@@ -81,7 +115,19 @@ class SecretStore {
 
   Future<File> _windowsFile(String slot) async {
     final dir = await getApplicationSupportDirectory();
-    final name = slot == geminiSlot ? 'gemini.key' : 'deepseek.key';
+    final String name;
+    if (slot == deepseekSlot) {
+      name = 'deepseek.key';
+    } else if (slot == geminiSlot) {
+      name = 'gemini.key';
+    } else if (slot == openaiSlot) {
+      name = 'openai.key';
+    } else if (slot == claudeSlot) {
+      name = 'claude.key';
+    } else {
+      final safe = slot.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+      name = 'slot_$safe.key';
+    }
     return File(p.join(dir.path, name));
   }
 }

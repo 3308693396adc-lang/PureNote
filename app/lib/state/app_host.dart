@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../ai/agents/agent_account_manager.dart';
 import '../ai/local_llm/llm_model_registry.dart';
 import '../ai/local_llm/llm_provider_router.dart';
 import '../ai/local_llm/local_llm_runtime_manager.dart';
@@ -32,23 +33,37 @@ class AppHost {
     LocalModelManager? localModels,
     LocalLlmRuntimeManager? localLlmRuntime,
     LlmProviderRouter? llmRouter,
+    AgentAccountManager? agentAccounts,
     TsnetService? tsnet,
     PureNoteMirrorService? cloudMirror,
     PureCloudRealtimeSyncService? pureCloudSync,
   }) : localModels = localModels ?? LocalModelManager.instance,
        localLlmRuntime = localLlmRuntime ?? LocalLlmRuntimeManager.instance,
        tsnet = tsnet ?? TsnetService.instance,
+       _ownsAgentAccounts = agentAccounts == null,
        _cloudMirror = cloudMirror,
        _ownsCloudMirror = cloudMirror == null,
        _pureCloudSync = pureCloudSync,
        _ownsPureCloudSync = pureCloudSync == null {
     this.localModels.onBeforeDeleteModel = (modelId) =>
         this.localLlmRuntime.unload(onlyIfModelId: modelId);
+    this.agentAccounts =
+        agentAccounts ??
+        AgentAccountManager(
+          secrets: secrets,
+          tsnet: this.tsnet,
+          workspaceRootProvider: () => settings.vaultPath,
+          allowWriteFilesProvider: () => settings.agentAllowFileEdits,
+          silentAutoConnectProvider: () =>
+              settings.silentAutoConnectDesktopAgents,
+        );
     this.llmRouter =
         llmRouter ??
         LlmProviderRouter(
           modelManager: this.localModels,
           runtimeManager: this.localLlmRuntime,
+          agentAccounts: this.agentAccounts,
+          allowWriteFilesProvider: () => settings.agentAllowFileEdits,
         );
   }
 
@@ -64,6 +79,8 @@ class AppHost {
   final LocalModelManager localModels;
   final LocalLlmRuntimeManager localLlmRuntime;
   final TsnetService tsnet;
+  final bool _ownsAgentAccounts;
+  late final AgentAccountManager agentAccounts;
   late final LlmProviderRouter llmRouter;
 
   /// Resolves the active model, thinking level, API key, and endpoint for quick
@@ -76,14 +93,24 @@ class AppHost {
     String baseUrl,
     String deepSeekApiKey,
     String geminiApiKey,
+    String openAiApiKey,
+    String claudeApiKey,
   })> resolveQuickAiRequest() async {
     var deepSeekKey = '';
     var geminiKey = '';
+    var openAiKey = '';
+    var claudeKey = '';
     try {
       deepSeekKey = (await secrets.read() ?? '').trim();
     } catch (_) {}
     try {
       geminiKey = (await secrets.readGeminiKey() ?? '').trim();
+    } catch (_) {}
+    try {
+      openAiKey = (await secrets.readOpenAiKey() ?? '').trim();
+    } catch (_) {}
+    try {
+      claudeKey = (await secrets.readClaudeKey() ?? '').trim();
     } catch (_) {}
 
     final target = LlmModelRegistry.resolveQuickActionTarget(
@@ -92,19 +119,41 @@ class AppHost {
       explicitlyConfigured: settings.defaultAiModelExplicit,
       hasGeminiApiKey: geminiKey.isNotEmpty,
       hasDeepSeekApiKey: deepSeekKey.isNotEmpty,
+      hasOpenAiApiKey: openAiKey.isNotEmpty,
+      hasClaudeApiKey: claudeKey.isNotEmpty,
       downloadedLocalIds: localModels.downloadedModelIds,
       deepSeekModelName: settings.aiModel,
+      openAiModelName: settings.openaiModel,
+      claudeModelName: settings.claudeModel,
     );
     final isGemini = target.model.isGemini;
+    final isOpenAi = target.model.isOpenAiApi;
+    final isClaude = target.model.isClaudeApi;
     final isLocal = target.model.isLocal;
-    final apiKey = isLocal ? '' : (isGemini ? geminiKey : deepSeekKey);
-    final baseUrl = isGemini ? geminiOfficialBaseUrl : settings.aiBaseUrl;
+    final apiKey = isLocal
+        ? ''
+        : (isGemini
+              ? geminiKey
+              : isOpenAi
+              ? openAiKey
+              : isClaude
+              ? claudeKey
+              : deepSeekKey);
+    final baseUrl = isGemini
+        ? geminiOfficialBaseUrl
+        : isOpenAi
+        ? settings.openaiBaseUrl
+        : isClaude
+        ? settings.claudeBaseUrl
+        : settings.aiBaseUrl;
     return (
       target: target,
       apiKey: apiKey,
       baseUrl: baseUrl,
       deepSeekApiKey: deepSeekKey,
       geminiApiKey: geminiKey,
+      openAiApiKey: openAiKey,
+      claudeApiKey: claudeKey,
     );
   }
   final session = SessionBridge();
@@ -269,6 +318,9 @@ class AppHost {
       _pureCloudSync?.dispose();
     }
     _pureCloudSync = null;
+    if (_ownsAgentAccounts) {
+      agentAccounts.dispose();
+    }
     aiChatsRevision.dispose();
   }
 

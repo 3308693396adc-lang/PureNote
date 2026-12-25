@@ -49,6 +49,12 @@ class AppSettings {
     this.aiEnabled = true,
     this.aiBaseUrl = 'https://api.deepseek.com',
     this.aiModel = 'deepseek-flash',
+    this.openaiBaseUrl = openaiOfficialBaseUrl,
+    this.openaiModel = openaiDefaultApiModel,
+    this.claudeBaseUrl = claudeOfficialBaseUrl,
+    this.claudeModel = claudeDefaultApiModel,
+    this.silentAutoConnectDesktopAgents = true,
+    this.agentAllowFileEdits = false,
     this.retainChats = true,
     this.aiStyle = 'balanced',
     this.aiCustomPrompt = '',
@@ -121,6 +127,17 @@ class AppSettings {
   bool aiEnabled;
   String aiBaseUrl;
   String aiModel;
+  String openaiBaseUrl;
+  String openaiModel;
+  String claudeBaseUrl;
+  String claudeModel;
+
+  /// Silently connect to desktop AGY/Codex agents on startup (LAN / Tailscale).
+  bool silentAutoConnectDesktopAgents;
+
+  /// Whether connected desktop AGY/Codex agents may modify computer files.
+  /// Default is `false` (read-only: can read computer files, strictly cannot edit).
+  bool agentAllowFileEdits;
   bool retainChats;
   String aiStyle;
   String aiCustomPrompt;
@@ -153,13 +170,28 @@ class AppSettings {
   /// `deepseek_cloud`). Independent from [defaultAiThinkingLevel].
   Map<String, String> aiModelThinkingLevels;
 
-  AiThinkingLevel? chatThinkingLevelFor(String modelId) {
+  AiThinkingLevel? chatThinkingLevelFor(
+    String modelId, {
+    LlmModelSpec? dynamicSpec,
+  }) {
     final stored = AiThinkingLevel.parse(aiModelThinkingLevels[modelId]);
-    return LlmModelRegistry.clampThinkingLevel(modelId, stored);
+    return LlmModelRegistry.clampThinkingLevel(
+      modelId,
+      stored,
+      dynamicSpec: dynamicSpec,
+    );
   }
 
-  void setChatThinkingLevel(String modelId, AiThinkingLevel level) {
-    final clamped = LlmModelRegistry.clampThinkingLevel(modelId, level);
+  void setChatThinkingLevel(
+    String modelId,
+    AiThinkingLevel level, {
+    LlmModelSpec? dynamicSpec,
+  }) {
+    final clamped = LlmModelRegistry.clampThinkingLevel(
+      modelId,
+      level,
+      dynamicSpec: dynamicSpec,
+    );
     if (clamped == null) {
       aiModelThinkingLevels.remove(modelId);
     } else {
@@ -399,10 +431,15 @@ class AppSettings {
     final out = <String, String>{};
     value.forEach((key, raw) {
       if (key is! String || raw is! String) return;
-      final spec = LlmModelRegistry.byId(key.trim());
-      if (spec == null || !spec.supportsThinking) return;
+      final cleanKey = key.trim();
       final level = AiThinkingLevel.parse(raw);
-      if (level == null) return;
+      if (cleanKey.isEmpty || level == null) return;
+      if (LlmModelRegistry.isAgentId(cleanKey)) {
+        out[cleanKey] = level.wireValue;
+        return;
+      }
+      final spec = LlmModelRegistry.byId(cleanKey);
+      if (spec == null || !spec.supportsThinking) return;
       final clamped = LlmModelRegistry.clampThinkingLevel(spec.id, level);
       if (clamped != null) {
         out[spec.id] = clamped.wireValue;
@@ -423,6 +460,15 @@ class AppSettings {
     aiEnabled: _boolValue(json['aiEnabled'], true),
     aiBaseUrl: _stringValue(json['aiBaseUrl'], 'https://api.deepseek.com'),
     aiModel: _stringValue(json['aiModel'], 'deepseek-flash'),
+    openaiBaseUrl: _nonEmptyString(json['openaiBaseUrl'], openaiOfficialBaseUrl),
+    openaiModel: _nonEmptyString(json['openaiModel'], openaiDefaultApiModel),
+    claudeBaseUrl: _nonEmptyString(json['claudeBaseUrl'], claudeOfficialBaseUrl),
+    claudeModel: _nonEmptyString(json['claudeModel'], claudeDefaultApiModel),
+    silentAutoConnectDesktopAgents: _boolValue(
+      json['silentAutoConnectDesktopAgents'],
+      true,
+    ),
+    agentAllowFileEdits: _boolValue(json['agentAllowFileEdits'], false),
     retainChats: _boolValue(json['retainChats'], true),
     aiStyle: _stringValue(json['aiStyle'], 'balanced'),
     aiCustomPrompt: _stringValue(json['aiCustomPrompt'], ''),
@@ -548,6 +594,12 @@ class AppSettings {
     'aiEnabled': aiEnabled,
     'aiBaseUrl': aiBaseUrl,
     'aiModel': aiModel,
+    'openaiBaseUrl': openaiBaseUrl,
+    'openaiModel': openaiModel,
+    'claudeBaseUrl': claudeBaseUrl,
+    'claudeModel': claudeModel,
+    'silentAutoConnectDesktopAgents': silentAutoConnectDesktopAgents,
+    'agentAllowFileEdits': agentAllowFileEdits,
     'retainChats': retainChats,
     'aiStyle': aiStyle,
     'aiCustomPrompt': aiCustomPrompt,

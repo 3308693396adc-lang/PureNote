@@ -75,72 +75,10 @@ class DesktopSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final paper = PaperPalette.of(context);
-    final tokens = paper.tokens;
-    final dark = tokens.isDark;
-    final borderRadius = BorderRadius.circular(radius);
-
-    final topSurface = dark
-        ? tokens.surfacePanelTopSolid.withValues(alpha: 0.86)
-        : Color.lerp(
-            tokens.surfaceCardTopSolid,
-            Colors.white,
-            tokens.isNeutral ? 0.0 : 0.24,
-          )!.withValues(alpha: 0.93);
-    final bottomSurface = dark
-        ? tokens.surfacePanelBottomSolid.withValues(alpha: 0.80)
-        : tokens.surfaceCardBottomSolid.withValues(alpha: 0.87);
-    final rimColor = dark
-        ? tokens.refractRgb.withValues(alpha: 0.16)
-        : tokens.refractRgb.withValues(alpha: 0.36);
-
-    return RepaintBoundary(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [topSurface, bottomSurface],
-          ),
-          boxShadow: paper.waterDropCardShadows,
-        ),
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            borderRadius: borderRadius,
-            border: Border.all(color: rimColor, width: 0.85),
-          ),
-          child: ClipRRect(
-            borderRadius: borderRadius,
-            child: Stack(
-              children: [
-                Material(type: MaterialType.transparency, child: child),
-                // PureCloud-style subtle crescent specular sheen along the top edge.
-                Positioned(
-                  top: 0,
-                  left: 18,
-                  right: 18,
-                  height: 1.2,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [
-                            Colors.white.withValues(alpha: 0.0),
-                            Colors.white.withValues(alpha: dark ? 0.14 : 0.72),
-                            Colors.white.withValues(alpha: 0.0),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    return PureCloudOpticalSurface(
+      radius: radius,
+      tier: PureCloudOpticalTier.surface,
+      child: child,
     );
   }
 }
@@ -539,7 +477,6 @@ class _DesktopRecentCardState extends State<_DesktopRecentCard> {
     final title = item.title.isEmpty
         ? uiLabel(context, AppText.untitled)
         : item.title;
-    final radius = BorderRadius.circular(16);
 
     final (badgeLabel, badgeColor) = map != null
         ? (widget.zh ? '脑图' : 'Map', const Color(0xff8561bb))
@@ -575,19 +512,6 @@ class _DesktopRecentCardState extends State<_DesktopRecentCard> {
           )
         : iconWidget;
 
-    final cardFill = dark
-        ? (_hovered
-              ? tokens.surfacePillTop.withValues(alpha: 0.86)
-              : tokens.surfaceCardTopSolid.withValues(alpha: 0.68))
-        : (_hovered
-              ? Colors.white.withValues(alpha: 0.94)
-              : Colors.white.withValues(alpha: 0.74));
-    final cardBorder = _hovered
-        ? tokens.accent.withValues(alpha: dark ? 0.36 : 0.28)
-        : (dark
-              ? Colors.white.withValues(alpha: 0.08)
-              : tokens.borderRgb.withValues(alpha: 0.12));
-
     return RepaintBoundary(
       child: SpringPressScale(
         pressedScale: 0.985,
@@ -607,29 +531,15 @@ class _DesktopRecentCardState extends State<_DesktopRecentCard> {
               key: ValueKey('desktop-recent-${item.path}'),
               behavior: HitTestBehavior.opaque,
               onTap: () => widget.onOpen(item),
-              child: AnimatedContainer(
-                duration: DesktopMotion.hoverDuration,
-                curve: DesktopMotion.smooth,
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  color: cardFill,
-                  border: Border.all(color: cardBorder, width: 0.85),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (dark ? Colors.black : tokens.shadowRgb)
-                          .withValues(alpha: dark ? .28 : .08),
-                      blurRadius: 10,
-                      spreadRadius: -3,
-                      offset: const Offset(0, 3),
-                    ),
-                  ],
+              child: PureCloudOpticalSurface(
+                radius: 16,
+                tier: PureCloudOpticalTier.flatCard,
+                hovered: _hovered,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 11,
-                  ),
-                  child: Row(
+                child: Row(
                     children: [
                       leading,
                       const SizedBox(width: 12),
@@ -733,8 +643,7 @@ class _DesktopRecentCardState extends State<_DesktopRecentCard> {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -755,8 +664,6 @@ class DesktopRecentFilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final paper = PaperPalette.of(context);
-    final tokens = paper.tokens;
-    final dark = tokens.isDark;
     final options = <(String, String)>[
       ('all', chinese ? '全部' : 'All'),
       ('notes', chinese ? '笔记' : 'Notes'),
@@ -768,12 +675,6 @@ class DesktopRecentFilterBar extends StatelessWidget {
       decoration: BoxDecoration(
         color: paper.slotTrackFill,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: dark
-              ? Colors.white.withValues(alpha: 0.08)
-              : tokens.borderRgb.withValues(alpha: 0.14),
-          width: 0.8,
-        ),
       ),
       child: Padding(
         padding: const EdgeInsets.all(2.5),
@@ -980,8 +881,6 @@ class _SpringViewModePillState extends State<_SpringViewModePill>
   @override
   Widget build(BuildContext context) {
     final paper = PaperPalette.of(context);
-    final tokens = paper.tokens;
-    final dark = tokens.isDark;
     const slotW = 34.0;
     const slotH = 30.0;
 
@@ -1027,12 +926,6 @@ class _SpringViewModePillState extends State<_SpringViewModePill>
         decoration: BoxDecoration(
           color: paper.slotTrackFill,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: dark
-                ? Colors.white.withValues(alpha: 0.08)
-                : tokens.borderRgb.withValues(alpha: 0.15),
-            width: 0.85,
-          ),
         ),
         child: Padding(
           padding: const EdgeInsets.all(2.5),
@@ -1058,12 +951,6 @@ class _SpringViewModePillState extends State<_SpringViewModePill>
                       decoration: BoxDecoration(
                         color: paper.slotThumbFill,
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: dark
-                              ? Colors.white.withValues(alpha: 0.10)
-                              : tokens.borderRgb.withValues(alpha: 0.14),
-                          width: 0.85,
-                        ),
                         boxShadow: paper.waterDropThumbShadows,
                       ),
                     ),
@@ -1128,19 +1015,6 @@ class _DesktopShelfBookState extends State<DesktopShelfBook> {
     final paper = PaperPalette.of(context);
     final tokens = paper.tokens;
     final dark = tokens.isDark;
-    final cardRadius = BorderRadius.circular(18);
-    final cardFill = dark
-        ? (_hovered
-              ? tokens.surfacePillTop.withValues(alpha: 0.86)
-              : tokens.surfaceCardTopSolid.withValues(alpha: 0.68))
-        : (_hovered
-              ? Colors.white.withValues(alpha: 0.95)
-              : Colors.white.withValues(alpha: 0.76));
-    final borderColor = _hovered
-        ? tokens.accent.withValues(alpha: dark ? 0.38 : 0.28)
-        : (dark
-              ? Colors.white.withValues(alpha: 0.08)
-              : tokens.borderRgb.withValues(alpha: 0.12));
 
     return RepaintBoundary(
       child: SpringPressScale(
@@ -1161,24 +1035,11 @@ class _DesktopShelfBookState extends State<DesktopShelfBook> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
               onSecondaryTap: widget.onMenu,
-              child: AnimatedContainer(
-                duration: DesktopMotion.hoverDuration,
-                curve: DesktopMotion.smooth,
+              child: PureCloudOpticalSurface(
+                radius: 18,
+                tier: PureCloudOpticalTier.flatCard,
+                hovered: _hovered,
                 padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  borderRadius: cardRadius,
-                  color: cardFill,
-                  border: Border.all(color: borderColor, width: 0.85),
-                  boxShadow: [
-                    BoxShadow(
-                      color: (dark ? Colors.black : tokens.shadowRgb)
-                          .withValues(alpha: dark ? 0.30 : 0.09),
-                      blurRadius: _hovered ? 14 : 10,
-                      spreadRadius: -3,
-                      offset: Offset(0, _hovered ? 5 : 3),
-                    ),
-                  ],
-                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
