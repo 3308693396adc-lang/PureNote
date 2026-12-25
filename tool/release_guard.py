@@ -99,7 +99,8 @@ REMOVED_AUDIO_PAYLOAD = frozenset((
     'data/flutter_assets/packages/record_web/assets/js/record.fixwebmduration.js',
     'data/flutter_assets/packages/record_web/assets/js/record.worklet.js',
 ))
-PAYLOAD = PDF_CJK_FONT_BASE_PAYLOAD - REMOVED_AUDIO_PAYLOAD
+LEGACY_RECORDING_EXE_PAYLOAD = PDF_CJK_FONT_BASE_PAYLOAD - REMOVED_AUDIO_PAYLOAD
+PAYLOAD = (LEGACY_RECORDING_EXE_PAYLOAD - frozenset(('recording.exe',))) | frozenset(('PureNote.exe',))
 
 # Critical Flutter assets required in every Android APK (guards PN-BUG-001 icon/asset loss).
 REQUIRED_APK_FLUTTER_ASSETS = frozenset((
@@ -200,12 +201,26 @@ def check_contract(root):
     if '[UninstallDelete]' in installer or '[InstallDelete]' in installer:
         raise ValueError('Data-deleting installer sections require review')
     resource = (root / 'app/windows/runner/Runner.rc').read_text(encoding='utf-8')
-    for field, expected in [('CompanyName', c['windows_company_name']), ('ProductName', c['windows_product_name'])]:
+    for field, expected in [
+        ('CompanyName', c['windows_company_name']),
+        ('ProductName', c['windows_product_name']),
+        ('OriginalFilename', c.get('windows_executable', 'PureNote.exe')),
+    ]:
         if not re.search(r'VALUE\s+"' + field + r'",\s*"' + re.escape(expected) + '"', resource):
             raise ValueError('Windows user data identity changed: ' + field)
     settings = (root / 'app/lib/settings/app_settings.dart').read_text(encoding='utf-8')
     if 'await getApplicationSupportDirectory()' not in settings or not re.search(r"File\(p.join\(dir.path,\s*'app.json'\)\)", settings):
         raise ValueError('Settings location changed; a compatible migration and contract review are required')
+    main_dart_path = root / 'app/lib/main.dart'
+    if main_dart_path.is_file():
+        main_dart = main_dart_path.read_text(encoding='utf-8')
+        if 'LegacyDataMigration.migrateWindowsSupportDirIfNeeded' not in main_dart:
+            raise ValueError('Missing non-destructive Windows legacy support directory migration in main.dart')
+    main_cpp_path = root / 'app/windows/runner/main.cpp'
+    if main_cpp_path.is_file():
+        main_cpp = main_cpp_path.read_text(encoding='utf-8')
+        if 'ImpellerSwitch::Disabled' not in main_cpp:
+            raise ValueError('Windows runner must disable experimental Impeller (PN-BUG-040)')
     return c
 
 
@@ -275,7 +290,7 @@ def portable_apply(archive_path, target):
         members = [m for m in archive.infolist() if not m.is_dir()]
         names = [safe_relative(m.filename) for m in members]
         allowed = tuple({'windows/' + p for p in payload}
-                        for payload in (PAYLOAD, PDF_CJK_FONT_BASE_PAYLOAD, TSNET_BASE_PAYLOAD, LOCAL_LLM_BASE_PAYLOAD, BRAND_ICON_BASE_PAYLOAD, MATH_BASE_PAYLOAD, BUILD49_PAYLOAD, PHASE1_PAYLOAD, LEGACY_PAYLOAD))
+                        for payload in (PAYLOAD, LEGACY_RECORDING_EXE_PAYLOAD, PDF_CJK_FONT_BASE_PAYLOAD, TSNET_BASE_PAYLOAD, LOCAL_LLM_BASE_PAYLOAD, BRAND_ICON_BASE_PAYLOAD, MATH_BASE_PAYLOAD, BUILD49_PAYLOAD, PHASE1_PAYLOAD, LEGACY_PAYLOAD))
         if len(names) != len(set(names)) or set(names) not in allowed:
             raise ValueError('ZIP does not match the program payload contract')
         for m in members:

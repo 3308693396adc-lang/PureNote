@@ -401,7 +401,8 @@ const Map<String, String> chineseToEnglish = {
   "区域涂黑": "Redact Area",
   "医疗": "Healthcare",
   "单条记录": "Single Note",
-  "卸载会删除此目录。建议选择 Documents/Recording 长期保存。": "Uninstalling removes this folder. Use Documents/Recording for long-term storage.",
+  "卸载会删除此目录。建议选择 Documents/PureNote 长期保存。": "Uninstalling removes this folder. Use Documents/PureNote for long-term storage.",
+  "卸载会删除此目录。建议选择 Documents/Recording 长期保存。": "Uninstalling removes this folder. Use Documents/PureNote for long-term storage.",
   "历史对话": "Chat History",
   "历史对话无法安全读取，请先检查记录库，或主动新建对话。": "Chat history could not be read safely. Check the vault or explicitly start a new chat.",
   "历史记录": "History",
@@ -1375,7 +1376,8 @@ const Map<String, String> chineseToEnglish = {
   "选择关联 Book": "Choose Linked Book",
   "选择关联内容": "Link a Book or Note",
   "选择后立即保存": "Saved immediately",
-  "选择器打开后，请进入 Documents/Recording，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。": "In the picker, open Documents/Recording and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.",
+  "选择器打开后，请进入 Documents/PureNote，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。": "In the picker, open Documents/PureNote and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.",
+  "选择器打开后，请进入 Documents/Recording，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。": "In the picker, open Documents/PureNote and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.",
   "选择图标": "Choose Icon",
   "选择图片": "Choose Image",
   "选择存储文件夹": "Choose Storage Folder",
@@ -2527,7 +2529,8 @@ const Map<String, String> englishToChinese = {
   "Imported {0} files into \"{1}\"": "已导入 {0} 个文件到「{1}」",
   "Imported {0} files; {1}": "已导入 {0} 个文件；{1}",
   "Importing. Please wait...": "正在导入，请稍候…",
-  "In the picker, open Documents/Recording and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.": "选择器打开后，请进入 Documents/Recording，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。",
+  "In the picker, open Documents/PureNote and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.": "选择器打开后，请进入 Documents/PureNote，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。",
+  "In the picker, open Documents/Recording and confirm the folder. Changing folders does not migrate data; use backup and restore. Reauthorize the original folder after reinstalling.": "选择器打开后，请进入 Documents/PureNote，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。",
   "Includes Notes, PDFs, images, annotations, reading progress and knowledge bases":
       "包含记录、PDF、图片、批注、阅读进度与知识库",
   "Includes content and annotations; PDFs also include reading progress and bookmarks":
@@ -3327,8 +3330,10 @@ const Map<String, String> englishToChinese = {
   "Undo failed: {0}": "撤销未完成：{0}",
   "Undo redactions before rotating to keep their alignment correct.":
       "为保护涂黑区域，请先撤销涂黑再调整旋转。",
+  "Uninstalling removes this folder. Use Documents/PureNote for long-term storage.":
+      "卸载会删除此目录。建议选择 Documents/PureNote 长期保存。",
   "Uninstalling removes this folder. Use Documents/Recording for long-term storage.":
-      "卸载会删除此目录。建议选择 Documents/Recording 长期保存。",
+      "卸载会删除此目录。建议选择 Documents/PureNote 长期保存。",
   "Unknown ZIP manifest format. No files imported.": "ZIP 清单格式未知，未导入任何文件",
   "Unknown annotation format. Original file is retained.": "批注格式未知，原文件已保留",
   "Unknown chat format. Original data is retained.": "对话格式未知，原数据已保留",

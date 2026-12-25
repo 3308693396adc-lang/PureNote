@@ -52,15 +52,15 @@ class WindowsInstallerTests(unittest.TestCase):
         else:
             self.payload = self.base / "payload"
             self.payload.mkdir()
-            (self.payload / "recording.exe").write_bytes(b"fixture-v2")
-        self.assertTrue((self.payload / "recording.exe").is_file())
-        self.original = self.base / "Programs" / "Recording"
-        self.real = self.base / "moved 测试" / "Recording"
+            (self.payload / "PureNote.exe").write_bytes(b"fixture-v2")
+        self.assertTrue((self.payload / "PureNote.exe").is_file())
+        self.original = self.base / "Programs" / "PureNote"
+        self.real = self.base / "moved 测试" / "PureNote"
         self.real.parent.mkdir()
         self.app_id = "PureNoteFixture-" + uuid.uuid4().hex
         self.key = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
                     + "\\" + self.app_id + "_is1")
-        self.setup = self.base / "Recording-windows-setup.exe"
+        self.setup = self.base / "PureNote-windows-setup.exe"
         self.compile_fixture()
         self.addCleanup(self.uninstall_fixture)
 
@@ -69,7 +69,7 @@ class WindowsInstallerTests(unittest.TestCase):
         identity = "AppId={{B7E1C4A2-9F3D-4C6E-8A1B-2D5E6F708192}"
         self.assertEqual(source.count(identity), 1)
         source = source.replace(identity, "AppId=" + self.app_id)
-        source = source.replace(r"{localappdata}\Programs\Recording", str(self.original))
+        source = source.replace(r"{localappdata}\Programs\PureNote", str(self.original))
         source = source.replace("{autoprograms}", str(self.base / "menu"))
         source = source.replace("{autodesktop}", str(self.base / "desktop"))
         source = source.replace('"' + "..\\release\\version.iss" + '"',
@@ -117,7 +117,10 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(self.install("fresh"), self.original)
         self.check_payload(self.original)
         self.assertTrue((self.original / "unins000.dat").is_file())
-        (self.original / "recording.exe").write_bytes(b"fixture-v1")
+        # Simulate a legacy installation containing recording.exe plus user data
+        # relocated behind an NTFS junction before running an in-place upgrade.
+        (self.original / "PureNote.exe").unlink()
+        (self.original / "recording.exe").write_bytes(b"fixture-legacy-v1")
         (self.original / "preserve.md").write_bytes(b"user note")
         self.original.rename(self.real)
         env = dict(os.environ, PN_LINK=str(self.original), PN_TARGET=str(self.real))
@@ -128,9 +131,12 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(self.original.resolve(), self.real)
         self.assertEqual(self.install("upgrade"), self.real)
         self.check_payload(self.real)
+        self.assertFalse((self.real / "recording.exe").exists())
+        self.assertTrue((self.real / "PureNote.exe").is_file())
         self.assertEqual(self.install("repeat"), self.real)
         self.assertEqual(list(self.real.glob("unins*.dat")), [self.real / "unins000.dat"])
         self.uninstall_fixture()
+        self.assertFalse((self.real / "PureNote.exe").exists())
         self.assertFalse((self.real / "recording.exe").exists())
         self.assertFalse((self.real / "unins000.dat").exists())
         self.assertEqual(self.original.resolve(), self.real)

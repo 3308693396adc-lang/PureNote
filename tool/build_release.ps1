@@ -182,18 +182,27 @@ $env:ANDROID_HOME = $AndroidSdk
 $env:ANDROID_SDK_ROOT = $AndroidSdk
 $env:PATH = "$Java\bin;" + $env:PATH
 
-# Clean stale Windows CMake cache when repository path moved or drive mapping changed.
+# Clean stale Windows CMake cache when repository path moved, drive mapping changed,
+# or CMake project name changed (e.g. legacy recording -> purenote).
 $cmakeCache = Join-Path $projectRoot 'app\build\windows\x64\CMakeCache.txt'
 if (Test-Path -LiteralPath $cmakeCache) {
     $cacheHomeLine = Select-String -LiteralPath $cmakeCache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$' | Select-Object -First 1
+    $cacheProjLine = Select-String -LiteralPath $cmakeCache -Pattern '^CMAKE_PROJECT_NAME:STATIC=(.+)$' | Select-Object -First 1
     $expectedWindowsDir = (Join-Path $projectRoot 'app\windows') -replace '\\', '/'
+    $needsCleanWindows = $false
     if ($cacheHomeLine) {
         $cachedDir = ($cacheHomeLine.Matches[0].Groups[1].Value.Trim()) -replace '\\', '/'
         if ($cachedDir.ToLowerInvariant() -ne $expectedWindowsDir.ToLowerInvariant()) {
-            Remove-Item -LiteralPath (Join-Path $projectRoot 'app\build\windows') -Recurse -Force
-            $genCfg = Join-Path $projectRoot 'app\windows\flutter\ephemeral\generated_config.cmake'
-            if (Test-Path -LiteralPath $genCfg) { Remove-Item -LiteralPath $genCfg -Force }
+            $needsCleanWindows = $true
         }
+    }
+    if ($cacheProjLine -and ($cacheProjLine.Matches[0].Groups[1].Value.Trim().ToLowerInvariant() -ne 'purenote')) {
+        $needsCleanWindows = $true
+    }
+    if ($needsCleanWindows) {
+        Remove-Item -LiteralPath (Join-Path $projectRoot 'app\build\windows') -Recurse -Force
+        $genCfg = Join-Path $projectRoot 'app\windows\flutter\ephemeral\generated_config.cmake'
+        if (Test-Path -LiteralPath $genCfg) { Remove-Item -LiteralPath $genCfg -Force }
     }
 }
 Clear-HooksRunnerMetadata $projectRoot
@@ -277,7 +286,7 @@ try {
         Invoke-Native { & $Flutter analyze --no-pub *> (Join-Path $logs 'flutter-analyze.log') }
         $debugSymbols = Join-Path $logs 'debug-symbols'
         New-Item -ItemType Directory -Force -Path $debugSymbols | Out-Null
-        foreach ($staleAssets in @('build\flutter_assets', 'build\windows\x64\runner\Release\data\flutter_assets')) {
+        foreach ($staleAssets in @('build\flutter_assets', 'build\windows\x64\runner\Release\data\flutter_assets', 'build\windows\x64\runner\Release\recording.exe')) {
             if (Test-Path -LiteralPath $staleAssets) {
                 Remove-Item -LiteralPath $staleAssets -Recurse -Force
             }
@@ -293,13 +302,13 @@ try {
             Clear-StaleFlutterAndroidReleaseCache $projectRoot
             $env:RECORDING_ANDROID_ABI = 'arm64-v8a'
             Invoke-Native { & $Flutter build apk --release --no-pub --target-platform android-arm64 --split-debug-info="$(Join-Path $debugSymbols 'android-arm64')" *> (Join-Path $logs 'build-android-arm64.log') }
-            Copy-Item -LiteralPath 'build\app\outputs\flutter-apk\app-release.apk' -Destination (Join-Path $publish 'Recording-android.apk')
+            Copy-Item -LiteralPath 'build\app\outputs\flutter-apk\app-release.apk' -Destination (Join-Path $publish 'PureNote-android-arm64.apk')
         }
     } finally { Pop-Location }
     $binary = Join-Path $projectRoot 'app\build\windows\x64\runner\Release'
     Invoke-Native { & $Python $guard payload $binary }
     if (!$WindowsOnly) {
-        $apk = Join-Path $publish 'Recording-android.apk'
+        $apk = Join-Path $publish 'PureNote-android-arm64.apk'
         $buildTools = Join-Path $AndroidSdk 'build-tools\36.0.0'
         Invoke-Native { & $Python $guard apk $apk (Join-Path $buildTools 'apksigner.bat') (Join-Path $buildTools 'aapt.exe') (Join-Path $logs 'APK_IDENTITY.json') }
     }
@@ -318,11 +327,11 @@ try {
         Invoke-Native { & $Python $seriesIdentityGuard verify-payload --root $seriesRoot --app note --path $binary --repo-override $rawProjectRoot *> (Join-Path $logs 'series-identity-win.log') }
     }
     $distMap = [ordered]@{
-        'Recording-android.apk' = 'PureNote-android-arm64.apk'
-        'Recording-windows-setup.exe' = 'PureNote-windows-setup.exe'
+        'PureNote-android-arm64.apk' = 'PureNote-android-arm64.apk'
+        'PureNote-windows-setup.exe' = 'PureNote-windows-setup.exe'
     }
     if ($WindowsOnly) {
-        $distMap.Remove('Recording-android.apk')
+        $distMap.Remove('PureNote-android-arm64.apk')
     } elseif ($ThreePlatforms) {
         $linuxBuild = [string]$allocation.code
         Invoke-Native { & wsl.exe -d Ubuntu --cd $linuxRepo --exec bash tool/build_linux.sh $linuxBuild *> (Join-Path $logs 'build-linux.log') }
@@ -330,7 +339,7 @@ try {
     }
     Invoke-Native { & $Python tool/test_windows_installer.py --payload $binary -v *> (Join-Path $logs 'windows-upgrade.log') }
     Invoke-Native { & $Inno "/DBuildDir=$binary" "/DPublishDir=$publish" 'installer\Recording.iss' *> (Join-Path $logs 'build-installer.log') }
-    $installer = Join-Path $publish 'Recording-windows-setup.exe'
+    $installer = Join-Path $publish 'PureNote-windows-setup.exe'
     $actual = (Get-Item -LiteralPath $installer).VersionInfo.FileVersionRaw
     if ($actual -ne [version]"$($allocation.version).$($allocation.code)") { throw 'Incorrect Windows build number' }
     $sums = $distMap.Keys | ForEach-Object {
@@ -399,7 +408,7 @@ try {
             Write-Output "Archived $($existingFiles.Count) previous release file(s) to: $archiveDir"
         }
 
-        $distMap['Recording-windows-setup.exe'] = 'PureNote-windows-x64-setup.exe'
+        $distMap['PureNote-windows-setup.exe'] = 'PureNote-windows-x64-setup.exe'
         $sharedSums = foreach ($kv in $distMap.GetEnumerator()) {
             $src = Join-Path $publish $kv.Key
             $dst = Join-Path $resolvedSharedRelease $kv.Value

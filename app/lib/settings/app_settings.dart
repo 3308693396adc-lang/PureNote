@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../ai/local_llm/llm_model_registry.dart';
 import '../vault/directory_vault_fs.dart';
 import 'home_motto_pref.dart';
+import 'legacy_data_migration.dart';
 import 'wallpaper_pref.dart';
 
 /// Per-purpose model configuration. Missing fields fall back to the shared
@@ -626,7 +627,9 @@ class AppSettings {
 
   static Future<String> androidPrivateVaultPath() async {
     final docs = await getApplicationDocumentsDirectory();
-    return p.join(docs.path, 'Recording');
+    return LegacyDataMigration.resolveAndroidPrivateVaultPath(
+      appDocsDirPath: docs.path,
+    );
   }
 
   static String defaultVaultPath() {
@@ -636,6 +639,8 @@ class AppSettings {
     }
     final home = Platform.environment[Platform.isLinux ? 'HOME' : 'USERPROFILE'] ??
         Directory.current.path;
-    return p.join(home, 'Documents', 'Recording');
+    return LegacyDataMigration.resolveDefaultVaultPath(
+      documentsDirPath: p.join(home, 'Documents'),
+    );
   }
 }

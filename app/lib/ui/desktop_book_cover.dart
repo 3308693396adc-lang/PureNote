@@ -48,11 +48,32 @@ String cleanRecentRecordExcerpt(EntryInfo entry) {
   return preview;
 }
 
+/// Clears cached book-cover thumbnail bytes on system memory pressure.
+void clearBookCoverImageCache() => _BookCoverImageCache.clear();
+
+/// Diagnostic accessors for regression tests and memory-budget verification.
+@visibleForTesting
+int get debugBookCoverImageCacheBytes => _BookCoverImageCache.totalBytes;
+
+@visibleForTesting
+int get debugBookCoverImageCacheCount => _BookCoverImageCache.entryCount;
+
+@visibleForTesting
+void debugPutBookCoverImageCache(String key, Uint8List? value) =>
+    _BookCoverImageCache.put(key, value);
+
 /// Bounded in-memory LRU cache for recent-record cover photos so 120Hz shelf
-/// scrolling never re-reads image files from disk.
+/// scrolling never re-reads image files from disk while enforcing a strict
+/// byte budget (24 MB) so high-resolution photos never bloat RAM (PN-BUG-040).
 class _BookCoverImageCache {
   static const _maxEntries = 48;
+  static const _maxTotalBytes = 24 * 1024 * 1024;
+  static const _maxSingleEntryBytes = 4 * 1024 * 1024;
   static final _bytes = <String, Uint8List?>{};
+  static int _totalBytes = 0;
+
+  static int get totalBytes => _totalBytes;
+  static int get entryCount => _bytes.length;
 
   static bool contains(String key) => _bytes.containsKey(key);
 
@@ -64,11 +85,32 @@ class _BookCoverImageCache {
   }
 
   static void put(String key, Uint8List? value) {
-    _bytes.remove(key);
-    _bytes[key] = value;
-    while (_bytes.length > _maxEntries) {
-      _bytes.remove(_bytes.keys.first);
+    final prev = _bytes.remove(key);
+    if (prev != null) {
+      _totalBytes -= prev.lengthInBytes;
     }
+    if (value != null && value.lengthInBytes > _maxSingleEntryBytes) {
+      // Skip pinning oversized raw photo payloads in the in-memory cover cache.
+      return;
+    }
+    _bytes[key] = value;
+    if (value != null) {
+      _totalBytes += value.lengthInBytes;
+    }
+    while (_bytes.length > _maxEntries ||
+        (_totalBytes > _maxTotalBytes && _bytes.length > 1)) {
+      final oldestKey = _bytes.keys.first;
+      final evicted = _bytes.remove(oldestKey);
+      if (evicted != null) {
+        _totalBytes -= evicted.lengthInBytes;
+      }
+    }
+    if (_totalBytes < 0) _totalBytes = 0;
+  }
+
+  static void clear() {
+    _bytes.clear();
+    _totalBytes = 0;
   }
 }
 

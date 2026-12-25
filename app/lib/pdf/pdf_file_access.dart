@@ -64,7 +64,7 @@ Set<String> get liveTemporaryPdfCopies => Set.unmodifiable(_livePdfCopies);
 
 Future<Directory> pdfTemporaryDirectory() async {
   final dir = Directory(
-    p.join((await getTemporaryDirectory()).path, 'recording-pdfs'),
+    p.join((await getTemporaryDirectory()).path, 'purenote-pdfs'),
   );
   await dir.create(recursive: true);
   _managedRoot = p.normalize(dir.absolute.path);

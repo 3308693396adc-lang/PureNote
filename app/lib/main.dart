@@ -18,6 +18,7 @@ import 'pdf/pdf_file_access.dart';
 import 'secrets/secret_store.dart';
 import 'services/display_refresh_service.dart';
 import 'settings/app_settings.dart';
+import 'settings/legacy_data_migration.dart';
 import 'settings/text_scaling.dart';
 import 'state/app_host.dart';
 import 'state/library_controller.dart';
@@ -26,6 +27,7 @@ import 'theme/glass_surface.dart';
 import 'ui/ai_panel.dart';
 import 'ui/ai_keyboard_sheet.dart';
 import 'ui/app_shell.dart';
+import 'ui/desktop_book_cover.dart';
 import 'ui/desktop_window_controls.dart';
 import 'ui/settings_page.dart';
 import 'vault/directory_vault_fs.dart';
@@ -72,6 +74,10 @@ Future<void> main() async {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+      // Keep decoded image cache bounded so long-lived desktop/mobile sessions
+      // do not retain excessive GPU/RAM textures while idle (PN-BUG-040).
+      PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
+      PaintingBinding.instance.imageCache.maximumSize = 240;
       FlutterError.onError = (details) {
         _recordSanitizedCrash('FlutterError', details.exception, details.stack);
         if (kDebugMode) {
@@ -95,6 +101,11 @@ Future<void> main() async {
             'Bundled Chinese and Latin text-recognition models. ML Kit APIs and related models are subject to Google APIs and ML Kit Terms of Service, not a blanket Apache license.\nhttps://developers.google.com/ml-kit/terms\n\nImage/text processing occurs on-device; input images and recognized outputs are not sent to Google. The SDK may contact Google for updates/compatibility and send performance/utilization metrics. See the linked privacy terms.',
           );
         });
+      }
+      try {
+        await LegacyDataMigration.migrateWindowsSupportDirIfNeeded();
+      } catch (_) {
+        // Migration errors must never prevent startup.
       }
       final settings = await AppSettings.load();
       if (Platform.isAndroid) {
@@ -320,6 +331,9 @@ class _RecordingAppState extends State<RecordingApp>
     if (Platform.isAndroid || Platform.isWindows) {
       _systemChannel.setMethodCallHandler((call) async {
         if (call.method == 'onTrimMemory') {
+          PaintingBinding.instance.imageCache.clear();
+          PaintingBinding.instance.imageCache.clearLiveImages();
+          clearBookCoverImageCache();
           unawaited(
             LocalLlmRuntimeManager.instance
                 .handleMemoryPressure()
@@ -466,6 +480,9 @@ class _RecordingAppState extends State<RecordingApp>
   @override
   void didHaveMemoryPressure() {
     super.didHaveMemoryPressure();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    clearBookCoverImageCache();
     unawaited(
       LocalLlmRuntimeManager.instance
           .handleMemoryPressure()

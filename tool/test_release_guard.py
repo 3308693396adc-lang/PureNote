@@ -55,7 +55,7 @@ class UpgradeGuardTests(unittest.TestCase):
         self.assertEqual(script.count('$Flutter build windows --release'), 1)
         self.assertNotIn('Recording-windows-portable.zip', script)
         self.assertNotIn('Recording-android-universal.apk', script)
-        self.assertIn("'Recording-android.apk' = 'PureNote-android-arm64.apk'", script)
+        self.assertIn("'PureNote-android-arm64.apk' = 'PureNote-android-arm64.apk'", script)
         self.assertIn("'PureNote-windows-x64-setup.exe'", script)
         self.assertIn('verify-apk --root $seriesRoot --app note --apk $apk --require-strictly-greater-than-live', script)
 
@@ -84,7 +84,7 @@ class UpgradeGuardTests(unittest.TestCase):
                 for name in guard.PAYLOAD: z.writestr('windows/' + name, b'new program')
             guard.portable_apply(archive, target)
             self.assertEqual((target / 'my-record.md').read_bytes(), b'do not replace')
-            self.assertEqual((target / 'recording.exe').read_bytes(), b'new program')
+            self.assertEqual((target / 'PureNote.exe').read_bytes(), b'new program')
             with zipfile.ZipFile(archive, 'a') as z: z.writestr('windows/../../escape.txt', b'bad')
             before = guard.directory_snapshot(target)
             with self.assertRaises(ValueError): guard.portable_apply(archive, target)
@@ -296,13 +296,20 @@ class UpgradeGuardTests(unittest.TestCase):
             root = Path(temp)
             for name in ['release/upgrade_contract.json', 'installer/Recording.iss',
                          'app/android/app/build.gradle.kts', 'app/windows/runner/Runner.rc',
-                         'app/lib/settings/app_settings.dart']:
+                         'app/lib/settings/app_settings.dart', 'app/lib/main.dart',
+                         'app/windows/runner/main.cpp']:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(guard.ROOT / name, target)
             resource = root / 'app/windows/runner/Runner.rc'
-            resource.write_text(resource.read_text(encoding='utf-8').replace('"app.recording"', '"another-company"'), encoding='utf-8')
+            resource.write_text(resource.read_text(encoding='utf-8').replace('"PureNote"', '"another-company"', 1), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'user data identity'):
+                guard.check_contract(root)
+            # Restoring Runner.rc and dropping ImpellerSwitch::Disabled must also fail contract check.
+            shutil.copy2(guard.ROOT / 'app/windows/runner/Runner.rc', resource)
+            main_cpp = root / 'app/windows/runner/main.cpp'
+            main_cpp.write_text(main_cpp.read_text(encoding='utf-8').replace('ImpellerSwitch::Disabled', 'ImpellerSwitch::Default'), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Impeller'):
                 guard.check_contract(root)
 
 

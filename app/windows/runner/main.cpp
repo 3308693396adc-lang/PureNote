@@ -19,6 +19,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
+  // Disable Windows experimental Impeller (OpenGLESSDF over ANGLE/D3D11) to
+  // prevent massive idle GPU/driver private memory inflation (560MB–1.4GB on
+  // Intel iGPUs, PN-BUG-040 / GitHub #1) and use the mature low-RAM Skia path.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 

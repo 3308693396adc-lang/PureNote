@@ -320,7 +320,7 @@ class ScanService {
         throw StateError("Image dimensions are too large");
       }
       final root = Directory(
-        p.join((await getTemporaryDirectory()).path, 'recording-scans'),
+        p.join((await getTemporaryDirectory()).path, 'purenote-scans'),
       );
       await root.create(recursive: true);
       final file = File(
@@ -358,7 +358,7 @@ class ScanService {
       throw StateError("Local scanning is unavailable on this platform");
     }
     final root = Directory(
-      p.join((await getTemporaryDirectory()).path, 'recording-scans'),
+      p.join((await getTemporaryDirectory()).path, 'purenote-scans'),
     );
     await root.create(recursive: true);
     await for (final entry in root.list(followLinks: false)) {
@@ -498,7 +498,7 @@ class ScanService {
       }
     } else {
       final root = Directory(
-        p.join((await getTemporaryDirectory()).path, 'recording-scans'),
+        p.join((await getTemporaryDirectory()).path, 'purenote-scans'),
       ).absolute.path;
       final file = File(image.path).absolute;
       if (p.equals(file.parent.path, root) &&

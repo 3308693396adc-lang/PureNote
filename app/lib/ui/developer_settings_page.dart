@@ -1383,7 +1383,7 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
                   external
                       ? 'Markdown 和附件存于此文件夹，卸载应用不会删除。'
                       : Platform.isAndroid
-                      ? '卸载会删除此目录。建议选择 Documents/Recording 长期保存。'
+                      ? '卸载会删除此目录。建议选择 Documents/PureNote 长期保存。'
                       : 'Markdown 和附件保存在此处，更换目录不会搬移或删除原文件。',
                 ),
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -1408,7 +1408,7 @@ class _DeveloperSettingsPageState extends State<DeveloperSettingsPage> {
             children: [
               UiText(
                 Platform.isAndroid
-                    ? '选择器打开后，请进入 Documents/Recording，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。'
+                    ? '选择器打开后，请进入 Documents/PureNote，再确认使用此文件夹。更换位置不会自动迁移；迁移请先导出备份，再到新目录恢复。重装后重新授权原文件夹即可读取原记录。'
                     : '可以使用其他软件直接编辑 Markdown。选择新目录不会自动迁移记录；迁移请使用备份与恢复。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
