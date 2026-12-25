@@ -1542,9 +1542,13 @@ class PureNoteMirrorService extends ChangeNotifier {
   // --- App-private storage helpers ---
 
   Future<Directory> _resolveMirrorDir() async {
+    final sandboxDir =
+        Platform.environment['PURENOTE_SANDBOX_DIR']?.trim() ?? '';
     final base = supportDirProvider != null
         ? await supportDirProvider!()
-        : await getApplicationSupportDirectory();
+        : (sandboxDir.isNotEmpty
+              ? Directory(p.join(sandboxDir, 'config'))
+              : await getApplicationSupportDirectory());
     final dir = Directory(p.join(base.path, 'purenote_mirror'));
     await dir.create(recursive: true);
     return dir;

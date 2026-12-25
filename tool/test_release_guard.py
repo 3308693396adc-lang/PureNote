@@ -305,11 +305,15 @@ class UpgradeGuardTests(unittest.TestCase):
             resource.write_text(resource.read_text(encoding='utf-8').replace('"PureNote"', '"another-company"', 1), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'user data identity'):
                 guard.check_contract(root)
-            # Restoring Runner.rc and dropping ImpellerSwitch::Disabled must also fail contract check.
+            # Restoring Runner.rc and dropping ImpellerSwitch::Disabled or RedirectionGuard escape must fail contract check.
             shutil.copy2(guard.ROOT / 'app/windows/runner/Runner.rc', resource)
             main_cpp = root / 'app/windows/runner/main.cpp'
             main_cpp.write_text(main_cpp.read_text(encoding='utf-8').replace('ImpellerSwitch::Disabled', 'ImpellerSwitch::Default'), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'Impeller'):
+                guard.check_contract(root)
+            shutil.copy2(guard.ROOT / 'app/windows/runner/main.cpp', main_cpp)
+            main_cpp.write_text(main_cpp.read_text(encoding='utf-8').replace('TryEscapeRedirectionTrustPolicy', 'RemovedEscape'), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'RedirectionGuard'):
                 guard.check_contract(root)
 
 

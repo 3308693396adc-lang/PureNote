@@ -221,6 +221,8 @@ def check_contract(root):
         main_cpp = main_cpp_path.read_text(encoding='utf-8')
         if 'ImpellerSwitch::Disabled' not in main_cpp:
             raise ValueError('Windows runner must disable experimental Impeller (PN-BUG-040)')
+        if 'HasEnforcedRedirectionTrustPolicy' not in main_cpp or 'TryEscapeRedirectionTrustPolicy' not in main_cpp:
+            raise ValueError('Windows runner must escape Inno Setup RedirectionGuard (PN-BUG-041)')
     return c
 
 

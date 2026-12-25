@@ -265,5 +265,135 @@ void main() {
         expect(devPage, isNot(contains('Documents/Recording')));
       },
     );
+
+    test(
+      '6) PN-BUG-041: Windows runner escapes Inno Setup RedirectionGuard and links COM/Shell libs',
+      () {
+        final appRoot = Directory.current;
+        final mainCpp = File(
+          p.join(appRoot.path, 'windows', 'runner', 'main.cpp'),
+        ).readAsStringSync();
+        final runnerCmake = File(
+          p.join(appRoot.path, 'windows', 'runner', 'CMakeLists.txt'),
+        ).readAsStringSync();
+
+        expect(mainCpp, contains('HasEnforcedRedirectionTrustPolicy'));
+        expect(mainCpp, contains('TryEscapeRedirectionTrustPolicy'));
+        expect(mainCpp, contains('RelaunchViaDesktopExplorer'));
+        expect(mainCpp, contains('IShellDispatch2'));
+        expect(mainCpp, contains('--purenote-rtp-escaped'));
+        expect(runnerCmake, contains('"oleaut32.lib"'));
+        expect(runnerCmake, contains('"shell32.lib"'));
+      },
+    );
+
+    test(
+      '7) PN-BUG-041: Migration v2 self-heals untouched default app.json left by v1/RedirectionGuard without clobbering real user edits',
+      () async {
+        final root = await Directory.systemTemp.createTemp('pn_bug_041_heal_');
+        addTearDown(() async {
+          if (await root.exists()) {
+            await root.delete(recursive: true);
+          }
+        });
+
+        final fakeHome = Directory(p.join(root.path, 'home'));
+        final emptyDefaultVault = Directory(
+          p.join(fakeHome.path, 'Documents', 'Recording'),
+        );
+        await Directory(
+          p.join(emptyDefaultVault.path, '.recording'),
+        ).create(recursive: true);
+
+        final legacy = Directory(
+          p.join(root.path, 'app.recording', 'Recording'),
+        );
+        final target = Directory(p.join(root.path, 'PureNote', 'PureNote'));
+        await legacy.create(recursive: true);
+        await target.create(recursive: true);
+
+        // Real legacy settings with custom vault, aurora accent, aliyun sync.
+        await File(p.join(legacy.path, 'app.json')).writeAsString(
+          '{"vaultPath":"C:/Users/demo/Desktop/my-real-vault","theme":"system","accent":"aurora","pureNoteSyncMode":"aliyun"}',
+        );
+
+        // Simulate build 224 RedirectionGuard failure: v1 sentinel + untouched blank app.json.
+        await File(
+          p.join(target.path, LegacyDataMigration.sentinelFileName),
+        ).writeAsString('{"version":1,"copiedFiles":9,"skippedExisting":1}');
+        final escapedDefaultVault = emptyDefaultVault.path.replaceAll('\\', '\\\\');
+        await File(p.join(target.path, 'app.json')).writeAsString(
+          '{"vaultPath":"$escapedDefaultVault","theme":"system","language":"system","accent":"obsidian","accentHex":"","pureNoteSyncMode":"purecloud","cloudMirrorProvider":"off","aiCustomPrompt":"","wallpapers":{},"aiProfiles":{},"recentAccents":[]}',
+        );
+
+        final healed =
+            await LegacyDataMigration.migrateWindowsSupportDirIfNeeded(
+              legacyDirOverride: legacy,
+              targetDirOverride: target,
+              userHomeOverride: fakeHome.path,
+            );
+        expect(healed.migrated, isTrue);
+        expect(healed.recoveredAppSettings, isTrue);
+        expect(
+          await File(p.join(target.path, 'app.json')).readAsString(),
+          contains('my-real-vault'),
+        );
+        expect(
+          await File(
+            p.join(target.path, 'app.json.default-before-migrate.bak'),
+          ).exists(),
+          isTrue,
+        );
+        expect(
+          await File(
+            p.join(target.path, LegacyDataMigration.sentinelFileName),
+          ).readAsString(),
+          contains('"version":2'),
+        );
+
+        // Safety inverse check: if user customized target app.json (e.g. dark theme),
+        // migration must NEVER overwrite it even when sentinel is absent.
+        final targetCustomized = Directory(
+          p.join(root.path, 'PureNoteCustom', 'PureNote'),
+        );
+        await targetCustomized.create(recursive: true);
+        await File(p.join(targetCustomized.path, 'app.json')).writeAsString(
+          '{"vaultPath":"$escapedDefaultVault","theme":"dark","accent":"glacier","pureNoteSyncMode":"purecloud"}',
+        );
+        final untouched =
+            await LegacyDataMigration.migrateWindowsSupportDirIfNeeded(
+              legacyDirOverride: legacy,
+              targetDirOverride: targetCustomized,
+              userHomeOverride: fakeHome.path,
+            );
+        expect(untouched.recoveredAppSettings, isFalse);
+        expect(
+          await File(p.join(targetCustomized.path, 'app.json')).readAsString(),
+          contains('"theme":"dark"'),
+        );
+
+        // Safety inverse check 2: if target default vault already has a user note,
+        // never overwrite target app.json.
+        final targetWithNote = Directory(
+          p.join(root.path, 'PureNoteWithNote', 'PureNote'),
+        );
+        await targetWithNote.create(recursive: true);
+        await File(p.join(emptyDefaultVault.path, 'hello.md')).writeAsString('# hi');
+        await File(p.join(targetWithNote.path, 'app.json')).writeAsString(
+          '{"vaultPath":"$escapedDefaultVault","theme":"system","accent":"obsidian","pureNoteSyncMode":"purecloud"}',
+        );
+        final protected =
+            await LegacyDataMigration.migrateWindowsSupportDirIfNeeded(
+              legacyDirOverride: legacy,
+              targetDirOverride: targetWithNote,
+              userHomeOverride: fakeHome.path,
+            );
+        expect(protected.recoveredAppSettings, isFalse);
+        expect(
+          await File(p.join(targetWithNote.path, 'app.json')).readAsString(),
+          contains('Documents'),
+        );
+      },
+    );
   });
 }
